@@ -101,7 +101,12 @@ export async function uploadMediaImage(
 ): Promise<{ success: boolean; downloadUrl?: string; error?: string }> {
   try {
     const storageRef = ref(storage, path)
-    const snapshot = await uploadBytes(storageRef, file)
+    const contentType = file instanceof File && file.type ? file.type : (file.type || 'image/jpeg')
+    const metadata: { contentType: string; customMetadata?: Record<string, string> } = { contentType }
+    if (auth.currentUser?.uid) {
+      metadata.customMetadata = { ownerId: auth.currentUser.uid }
+    }
+    const snapshot = await uploadBytes(storageRef, file, metadata)
     const downloadUrl = await getDownloadURL(snapshot.ref)
     return { success: true, downloadUrl }
   } catch (err: any) {

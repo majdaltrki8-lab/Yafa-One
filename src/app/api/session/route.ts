@@ -129,7 +129,7 @@ export async function POST(req: NextRequest) {
       const hasCustomClaimAdmin = Boolean(verifiedUid) && fbCustomClaims.admin === true
       const hasVerifiedFirebaseAdmin =
         Boolean(verifiedUid) &&
-        (hasCustomClaimAdmin || (verifiedFbEmail && AUTHORIZED_ADMIN_EMAILS.has(verifiedEmail)))
+        (hasCustomClaimAdmin || AUTHORIZED_ADMIN_EMAILS.has(verifiedEmail))
       if (!hasVerifiedFirebaseAdmin && !payloadAdminOk) {
         return NextResponse.json(
           { success: false, error: 'غير مصرح: يتطلب الدخول الموثق عبر Firebase بحساب المدير المعتمد أو بيانات مدير Payload الصحيحة' },

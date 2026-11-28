@@ -24,7 +24,7 @@ import {
   setLocalAppearance,
   type AppAppearance,
 } from '@/lib/appearance'
-import { db } from '@/lib/firebase'
+import { auth, db } from '@/lib/firebase'
 import { doc, getDoc, setDoc } from 'firebase/firestore'
 import { verifyFirebaseAdminAuthority, recordAdminAuditFirestore } from '@/lib/appImages'
 
@@ -161,11 +161,13 @@ export default function AppearanceManager() {
         }
       }
 
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : ''
       const res = await fetch('/api/appearance', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-requested-with': 'XMLHttpRequest',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
         credentials: 'include',
         body: JSON.stringify({ reset: true }),
@@ -218,11 +220,13 @@ export default function AppearanceManager() {
       }
 
       // 3. Persist to API with admin credentials
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : ''
       const res = await fetch('/api/appearance', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-requested-with': 'XMLHttpRequest',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
         credentials: 'include',
         body: JSON.stringify(nextPayload),

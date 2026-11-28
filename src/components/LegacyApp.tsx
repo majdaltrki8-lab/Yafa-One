@@ -2,7 +2,7 @@
 
 import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, BarChart3, Bell, Box, Building2, Calculator, Car, Check, ChevronDown, ChevronLeft, CircleDollarSign,
+  AlertTriangle, ArrowDown, ArrowUp, BarChart3, Bell, Box, Building2, Calculator, Car, Check, ChevronDown, ChevronLeft, CircleDollarSign,
   CalendarDays, ClipboardList, Clock, Crown, Download, Droplets, Eye, EyeOff, FileSpreadsheet, FileText, Flame, Fuel, Gift, GlassWater,
   Grid2X2, Heart, Home, Image, KeyRound, Landmark, LayoutDashboard, LockKeyhole, LogOut, MapPin,
   Megaphone, Menu, MessageCircle, Navigation, Package, Pencil, Phone, Pill, Plus, RefreshCw, Search, Settings, Share2, ShieldCheck,
@@ -757,8 +757,31 @@ function ScenicHero({ title, subtitle, icon, image, activity = false, slotId }: 
     (slotId
       ? resolveSlotPrimaryImage(appImages, slotId, fallbackHero)
       : resolveSlotPrimaryImage(appImages, "scenic_default_hero", fallbackHero));
-  const overlay = activity ? "linear-gradient(90deg,rgba(1,35,28,.88),rgba(1,35,28,.2))" : "linear-gradient(90deg,rgba(255,255,255,.94),rgba(255,255,255,.45))";
-  return <section className={`scenic-hero ${activity ? "activity-banner" : ""}`} style={{ backgroundImage: `${overlay},url(${effectiveImage})` }}>
+  if (activity) {
+    return <section className="activity-cover-hero">
+      <div className="activity-cover-media">
+        <img
+          src={effectiveImage}
+          alt={title}
+          referrerPolicy="no-referrer"
+          onError={(e) => {
+            e.currentTarget.onerror = null;
+            e.currentTarget.src = fallbackHero;
+          }}
+        />
+      </div>
+      <div className="activity-cover-header">
+        {icon && <span className="activity-cover-icon">{icon}</span>}
+        <div className="activity-cover-text">
+          <span className="eyebrow">يافع ون · يافع فقط</span>
+          <h1>{title}</h1>
+          <p>{subtitle}</p>
+        </div>
+      </div>
+    </section>;
+  }
+  const overlay = "linear-gradient(90deg,rgba(255,255,255,.94),rgba(255,255,255,.45))";
+  return <section className="scenic-hero" style={{ backgroundImage: `${overlay},url(${effectiveImage})` }}>
     <div>{icon}<span className="eyebrow">يافع ون · يافع فقط</span><h1>{title}</h1><p>{subtitle}</p></div>
   </section>;
 }
@@ -2230,9 +2253,8 @@ function VisitorHome() {
                                     event.currentTarget.src = fallbackImg;
                                   }}
                                 />
-                                <Icon />
                               </div>
-                              <span>{act.name}</span>
+                              <span className="activity-card-label"><Icon />{act.name}</span>
                             </button>
                           );
                         })}
@@ -2403,7 +2425,7 @@ function HomeStoreCard({ store }: { store: typeof homePreviewStores[number] & { 
     } catch {}
   }, [store.id]);
   const storePhone = store.phone && store.phone !== "770000000" ? store.phone : "";
-  return <article className="nearby-card"><div className="nearby-image"><img src={resolvedCover} alt={`صورة معاينة ${store.name}`} loading="lazy" onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = market; }} /><button className={favorite ? "selected" : ""} aria-label={favorite ? "إزالة من المفضلة" : "إضافة إلى المفضلة"} onClick={() => {
+  return <article className="nearby-card"><div className="nearby-image"><img src={resolvedCover} alt={`صورة معاينة ${store.name}`} loading="lazy" onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = market; }} /></div><div className="nearby-body"><div className="nearby-body-top"><span className="nearby-tag">متجر معتمد</span><button className={`nearby-fav-btn ${favorite ? "selected" : ""}`} aria-label={favorite ? "إزالة من المفضلة" : "إضافة إلى المفضلة"} onClick={() => {
     const next = !favorite;
     setFavorite(next);
     let saved: Array<number | string> = [];
@@ -2411,7 +2433,7 @@ function HomeStoreCard({ store }: { store: typeof homePreviewStores[number] & { 
     const filtered = saved.filter((id) => String(id) !== String(store.id));
     safeStorage.setItem("yafa-favorites", JSON.stringify(next ? [...filtered, store.id] : filtered));
     toastMessage(favorite ? "أزيل المتجر من المفضلة" : "أضيف المتجر إلى المفضلة");
-  }}><Heart /></button><span>متجر معتمد</span></div><div className="nearby-body"><h3>{store.name}</h3><p><MapPin /> {store.district} · {store.activity}</p><small>متاح في يافع ون</small><div className="card-actions"><Button kind="gold" onClick={() => route(`/visitor/store/${store.id}`)}>عرض المتجر</Button><Button kind="outline" onClick={() => setContactOpen(true)}>تواصل</Button></div></div>
+  }}><Heart /></button></div><h3>{store.name}</h3><p><MapPin /> {store.district} · {store.activity}</p><small>متاح في يافع ون</small><div className="card-actions"><Button kind="gold" onClick={() => route(`/visitor/store/${store.id}`)}>عرض المتجر</Button><Button kind="outline" onClick={() => setContactOpen(true)}>تواصل</Button></div></div>
   {contactOpen && <Modal title={`التواصل مع ${store.name}`} close={() => setContactOpen(false)}>
     <div style={{ display: "grid", gap: "10px" }}>
       <Button kind="gold" onClick={() => { setContactOpen(false); route(`/visitor/chats?storeId=${encodeURIComponent(String(store.id))}&storeName=${encodeURIComponent(store.name)}`); }}><MessageCircle /> محادثة فورية داخل التطبيق</Button>
@@ -2582,7 +2604,7 @@ function StoreCard({ alt = false, store }: { alt?: boolean; store?: { id: string
   };
   const displayCover = !resolved.image || resolved.image === market || resolved.image === storeImage ? fallbackCover : resolved.image;
   const phone = resolved.phone && resolved.phone !== "770000000" ? resolved.phone : "";
-  return <article className="store-card"><img src={displayCover} alt={resolved.name} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = fallbackCover; }} /><span className="badge">{alt ? "عرض خاص" : "مميز"}</span><div><h3>{resolved.name}</h3><p><MapPin /> يافع · {resolved.district}</p><div className="card-actions"><Button kind="outline" onClick={() => setContactOpen(true)}>تواصل</Button><Button kind="gold" onClick={() => route(`/visitor/store/${resolved.id}`)}>عرض المتجر</Button></div></div>
+  return <article className="store-card"><img src={displayCover} alt={resolved.name} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = fallbackCover; }} /><div><span className="store-card-tag">{alt ? "عرض خاص" : "مميز"}</span><h3>{resolved.name}</h3><p><MapPin /> يافع · {resolved.district}</p><div className="card-actions"><Button kind="outline" onClick={() => setContactOpen(true)}>تواصل</Button><Button kind="gold" onClick={() => route(`/visitor/store/${resolved.id}`)}>عرض المتجر</Button></div></div>
   {contactOpen && <Modal title={`التواصل مع ${resolved.name}`} close={() => setContactOpen(false)}>
     <div style={{ display: "grid", gap: "10px" }}>
       <Button kind="gold" onClick={() => { setContactOpen(false); route(`/visitor/chats?storeId=${encodeURIComponent(String(resolved.id))}&storeName=${encodeURIComponent(resolved.name)}`); }}><MessageCircle /> محادثة فورية داخل التطبيق</Button>
@@ -2755,7 +2777,7 @@ function VisitorCategory({ type }: { type: string }) {
       {baseItems.length ? (
         <div className="product-grid">{baseItems.map((product) => {
           const isFav = favProdIds.includes(String(product.id));
-          return <article className="product-card" key={String(product.id)}><button className={`favorite ${isFav ? "selected" : ""}`} aria-label="المفضلة" onClick={() => toggleFavoriteProd(product.id)}><Heart style={{ fill: isFav ? "#dc2626" : "none", color: isFav ? "#dc2626" : undefined }} /></button><img src={product.image} alt={product.name} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = defaultProductImg; }} /><h3>{product.name}</h3><strong>{product.price}</strong><Button kind="gold" onClick={() => route(`/visitor/product/${product.id}`)}>عرض التفاصيل</Button></article>;
+          return <article className="product-card" key={String(product.id)}><img src={product.image} alt={product.name} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = defaultProductImg; }} /><div className="product-card-head"><h3>{product.name}</h3><button className={`product-fav-inline ${isFav ? "selected" : ""}`} aria-label="المفضلة" onClick={() => toggleFavoriteProd(product.id)}><Heart style={{ fill: isFav ? "#dc2626" : "none", color: isFav ? "#dc2626" : undefined }} /></button></div><strong>{product.price}</strong><Button kind="gold" onClick={() => route(`/visitor/product/${product.id}`)}>عرض التفاصيل</Button></article>;
         })}</div>
       ) : (
         <Empty title="لا توجد منتجات مضافة لهذا النشاط حاليًا" action={() => setSelectedDistrict("الكل")} />
@@ -3035,25 +3057,25 @@ function VisitorDetail({ kind, currentPath }: { kind: "store" | "product"; curre
               referrerPolicy="no-referrer"
               onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = defaultStoreCover; }}
             />
-            <div className="store-profile-scrim">
+          </div>
+
+          <div className="store-profile-body">
+            <div className="store-profile-head">
               <span className="store-verified-line">
                 <ShieldCheck style={{ width: 16, height: 16 }} /> منشأة موثقة في يافع ون
               </span>
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <div className="store-profile-title-row">
                 {store.logo && (
                   <img
                     src={store.logo}
                     alt={`شعار ${store.name}`}
-                    style={{ width: 44, height: 44, borderRadius: "10px", objectFit: "cover", border: "2px solid #eedab0", background: "#fff", flexShrink: 0 }}
+                    className="store-profile-logo"
                     onError={(e) => { e.currentTarget.style.display = "none"; }}
                   />
                 )}
                 <h1>{store.name}</h1>
               </div>
             </div>
-          </div>
-
-          <div className="store-profile-body">
             <div className="store-meta-grid">
               <div className="store-meta-item">
                 <span className="store-meta-icon"><Store /></span>
@@ -4307,7 +4329,10 @@ function FuelPage() {
               <article className="fuel-mobile-card" key={st.id}>
                 <div className="fuel-card-banner">
                   <img src={st.image} alt={st.name} referrerPolicy="no-referrer" />
-                  <div className="fuel-card-banner-scrim">
+                </div>
+
+                <div className="fuel-card-body">
+                  <div className="fuel-card-head">
                     <span className={`availability-label ${st.available ? "available" : "unavailable"}`}>
                       <Check style={{ width: 14, height: 14 }} />
                       {st.status}
@@ -4315,9 +4340,6 @@ function FuelPage() {
                     <h3>{st.name}</h3>
                     <p><MapPin style={{ width: 15, height: 15 }} /> {st.location}</p>
                   </div>
-                </div>
-
-                <div className="fuel-card-body">
                   <div className="fuel-services-grid">
                     <div className={`fuel-service-box ${st.petrol.available ? "on" : "off"}`}>
                       <span className="fuel-srv-icon"><Fuel /></span>
@@ -4381,7 +4403,10 @@ function FuelPage() {
               <article className="fuel-mobile-card gas-card" key={dist.id}>
                 <div className="fuel-card-banner">
                   <img src={dist.image} alt={dist.name} referrerPolicy="no-referrer" />
-                  <div className="fuel-card-banner-scrim">
+                </div>
+
+                <div className="fuel-card-body">
+                  <div className="fuel-card-head">
                     <span className="availability-label available">
                       <Check style={{ width: 14, height: 14 }} />
                       {dist.status}
@@ -4389,9 +4414,6 @@ function FuelPage() {
                     <h3>{dist.name}</h3>
                     <p><MapPin style={{ width: 15, height: 15 }} /> {dist.location}</p>
                   </div>
-                </div>
-
-                <div className="fuel-card-body">
                   <div className="gas-summary-strip">
                     <div>
                       <Flame style={{ width: 18, height: 18, color: "var(--gold)" }} />
@@ -4733,7 +4755,7 @@ function UsedMarketplace({ create = false }: { create?: boolean }) {
       {mergedUsed.map((ad) => (
         <article className="product-card" key={ad.id}>
           <img src={ad.image} alt={ad.title} onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = usedDefaultItemImg; }} />
-          <span className="badge">مستعمل · {ad.district}</span>
+          <span className="store-card-tag" style={{ marginTop: "8px" }}>مستعمل · {ad.district}</span>
           <h3>{ad.title}</h3>
           <strong>{ad.price}</strong>
           <Button kind="gold" onClick={() => setSelectedAd(ad)}>التفاصيل</Button>
@@ -6125,6 +6147,8 @@ export type AdminRecordItem = {
   status: "نشط" | "قيد المراجعة" | "معلق" | "متوقف" | "معتمدة" | "مرفوضة";
   date: string;
   category?: string;
+  image?: string;
+  order?: number;
   extra?: Record<string, any>;
 };
 
@@ -7134,23 +7158,55 @@ const sectionFirestoreMap: Record<string, string> = {
   audit: "auditLogs",
 };
 
+const PROTECTED_ADMIN_COLLECTIONS = new Set(["users", "orders", "complaints", "roles", "referrals", "auditLogs"]);
+const IMAGE_CAPABLE_SECTIONS = new Set(["establishments", "stores", "products", "categories", "ads", "used", "vehicles", "professionals"]);
+const ORDERABLE_SECTIONS = new Set(["establishments", "stores", "categories", "ads", "products"]);
+
 function AdminSectionDetailView({ section, setRole }: { section: string; setRole: (r: Role) => void }) {
   const [items, setItems] = useState<AdminRecordItem[]>([]);
   const [queryText, setQueryText] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("الكل");
-  const [sortBy, setSortBy] = useState<"name" | "date" | "status">("date");
+  const [sortBy, setSortBy] = useState<"name" | "date" | "status" | "order">(
+    ORDERABLE_SECTIONS.has(section) ? "order" : "date",
+  );
   const [activeModal, setActiveModal] = useState<"add" | "edit" | "delete" | null>(null);
   const [selectedItem, setSelectedItem] = useState<AdminRecordItem | null>(null);
   const [actionHint, setActionHint] = useState("");
+  const [savingRecord, setSavingRecord] = useState(false);
 
   // Form states for Add / Edit
   const [formTitle, setFormTitle] = useState("");
   const [formDetail, setFormDetail] = useState("");
   const [formStatus, setFormStatus] = useState<AdminRecordItem["status"]>("نشط");
+  const [formImage, setFormImage] = useState("");
+  const [formFile, setFormFile] = useState<File | null>(null);
+  const [formPreviewUrl, setFormPreviewUrl] = useState("");
 
   const [metaTitle, metaSubtitle] = adminMeta[section] || [section, "إدارة سجلات المنصة"];
   const fsCollection = sectionFirestoreMap[section];
   const isReadOnlyAudit = section === "audit";
+  const supportsImages = IMAGE_CAPABLE_SECTIONS.has(section);
+  const supportsOrdering = ORDERABLE_SECTIONS.has(section);
+
+  const clearPendingImage = () => {
+    if (formPreviewUrl && formPreviewUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(formPreviewUrl);
+    }
+    setFormFile(null);
+    setFormPreviewUrl("");
+  };
+
+  const handlePickRecordImage = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) return toastMessage("اختر ملف صورة صالحاً (JPG / PNG / WebP)");
+    if (file.size > 15_000_000) return toastMessage("حجم الصورة يتجاوز الحد المسموح (15MB)");
+    if (formPreviewUrl && formPreviewUrl.startsWith("blob:")) {
+      URL.revokeObjectURL(formPreviewUrl);
+    }
+    setFormFile(file);
+    setFormPreviewUrl(URL.createObjectURL(file));
+  };
 
   // Sync live Firestore documents on section load (after Firebase Auth readiness)
   useEffect(() => {
@@ -7158,6 +7214,68 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
     if (!fsCollection) return;
     let active = true;
     let unsub: (() => void) | null = null;
+    let authUnsub: (() => void) | null = null;
+
+    const attachListener = () => {
+      if (!active || unsub) return;
+      unsub = onSnapshot(
+        collection(db, fsCollection),
+        (snap) => {
+          if (!active || snap.empty) return;
+          const cloudRows: AdminRecordItem[] = snap.docs.map((d, idx) => {
+            const data = d.data() as any;
+            const statusVal: AdminRecordItem["status"] =
+              data.status === "متوقف" || data.status === "مرفوضة" || data.approved === false
+                ? (data.approved === false && !data.status ? "قيد المراجعة" : data.status || "قيد المراجعة")
+                : data.approved === true && (!data.status || data.status === "قيد المراجعة")
+                ? "معتمدة"
+                : data.status || "نشط";
+            const imgVal =
+              data.image ||
+              data.imageUrl ||
+              data.logo ||
+              data.coverImage ||
+              (Array.isArray(data.images) && data.images[0]) ||
+              "";
+            return {
+              id: d.id,
+              title:
+                section === "audit"
+                  ? `${data.action || "إجراء"} — ${data.section || ""}`
+                  : data.title || data.name || data.customerName || d.id,
+              detail:
+                section === "audit"
+                  ? `${data.target || ""} · بواسطة: ${data.admin || data.adminEmail || "الإدارة"}`
+                  : data.detail ||
+                    [data.specialty, data.district, data.activity, data.phone, data.email, data.price ? `${data.price} ر.ي` : ""]
+                      .filter(Boolean)
+                      .join(" · ") ||
+                    "سجل متزامن مع Firestore",
+              status: statusVal,
+              image: typeof imgVal === "string" ? imgVal : undefined,
+              order: typeof data.order === "number" ? data.order : idx + 1,
+              date:
+                data.date ||
+                (data.timestamp || data.createdAt
+                  ? new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(
+                      new Date(data.timestamp || data.createdAt),
+                    )
+                  : "اليوم"),
+            };
+          });
+          setItems((prev) => {
+            const map = new Map(prev.map((p) => [p.id, p]));
+            cloudRows.forEach((r) => map.set(r.id, r));
+            const merged = Array.from(map.values());
+            if (section !== "audit") saveAdminSectionData(section, merged);
+            return merged;
+          });
+        },
+        (err) => {
+          logFirestoreError(err, OperationType.LIST, fsCollection);
+        },
+      );
+    };
 
     const initListener = async () => {
       try {
@@ -7165,54 +7283,20 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
           await auth.authStateReady();
         }
         if (!active) return;
-        unsub = onSnapshot(
-          collection(db, fsCollection),
-          (snap) => {
-            if (!active || snap.empty) return;
-            const cloudRows: AdminRecordItem[] = snap.docs.map((d) => {
-              const data = d.data() as any;
-              const statusVal: AdminRecordItem["status"] =
-                data.status === "متوقف" || data.status === "مرفوضة" || data.approved === false
-                  ? (data.approved === false && !data.status ? "قيد المراجعة" : data.status || "قيد المراجعة")
-                  : data.approved === true && (!data.status || data.status === "قيد المراجعة")
-                  ? "معتمدة"
-                  : data.status || "نشط";
-              return {
-                id: d.id,
-                title:
-                  section === "audit"
-                    ? `${data.action || "إجراء"} — ${data.section || ""}`
-                    : data.title || data.name || data.customerName || d.id,
-                detail:
-                  section === "audit"
-                    ? `${data.target || ""} · بواسطة: ${data.admin || data.adminEmail || "الإدارة"}`
-                    : data.detail ||
-                      [data.specialty, data.district, data.activity, data.phone, data.email, data.price ? `${data.price} ر.ي` : ""]
-                        .filter(Boolean)
-                        .join(" · ") ||
-                      "سجل متزامن مع Firestore",
-                status: statusVal,
-                date:
-                  data.date ||
-                  (data.timestamp || data.createdAt
-                    ? new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(
-                        new Date(data.timestamp || data.createdAt),
-                      )
-                    : "اليوم"),
-              };
+        if (PROTECTED_ADMIN_COLLECTIONS.has(fsCollection)) {
+          if (auth.currentUser) {
+            const check = await verifyFirebaseAdminAuthority();
+            if (active && check.isAdmin) attachListener();
+          } else {
+            authUnsub = onAuthStateChanged(auth, async (fbUser) => {
+              if (!active || !fbUser) return;
+              const check = await verifyFirebaseAdminAuthority();
+              if (active && check.isAdmin) attachListener();
             });
-            setItems((prev) => {
-              const map = new Map(prev.map((p) => [p.id, p]));
-              cloudRows.forEach((r) => map.set(r.id, r));
-              const merged = Array.from(map.values());
-              if (section !== "audit") saveAdminSectionData(section, merged);
-              return merged;
-            });
-          },
-          (err) => {
-            logFirestoreError(err, OperationType.LIST, fsCollection);
-          },
-        );
+          }
+        } else {
+          attachListener();
+        }
       } catch (err) {
         logFirestoreError(err, OperationType.LIST, fsCollection);
       }
@@ -7223,6 +7307,7 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
     return () => {
       active = false;
       if (unsub) unsub();
+      if (authUnsub) authUnsub();
     };
   }, [section, fsCollection]);
 
@@ -7237,6 +7322,8 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
         setFormTitle("");
         setFormDetail("");
         setFormStatus("نشط");
+        setFormImage("");
+        clearPendingImage();
         setActiveModal("add");
       } else if (action === "edit") {
         setActionHint("اختر أي سجل أدناه ثم اضغط زر «تعديل» لحفظ التعديلات.");
@@ -7260,6 +7347,7 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
         return matchesQuery && matchesStatus;
       })
       .sort((a, b) => {
+        if (sortBy === "order") return (a.order ?? 9999) - (b.order ?? 9999);
         if (sortBy === "name") return a.title.localeCompare(b.title);
         if (sortBy === "status") return a.status.localeCompare(b.status);
         return b.id.localeCompare(a.id);
@@ -7300,7 +7388,14 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
         active: item.status === "نشط" || item.status === "معتمدة",
         updatedAt: nowIso,
       };
+      if (typeof item.order === "number") payload.order = item.order;
       if (typeof approvedFlag === "boolean") payload.approved = approvedFlag;
+      if (item.image) {
+        payload.image = item.image;
+        payload.imageUrl = item.image;
+        if (fsCollection === "establishments") payload.logo = item.image;
+        if (fsCollection === "products") payload.images = [item.image];
+      }
 
       if (fsCollection === "establishments") {
         payload.approved = isApproved;
@@ -7347,87 +7442,172 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
     }
   };
 
+  const resolveEditedImageUrl = async (recordId: string, existingUrl: string): Promise<string> => {
+    if (!formFile) return existingUrl;
+    const authority = await verifyFirebaseAdminAuthority();
+    if (!authority.isAdmin || !authority.uid) {
+      throw new Error(authority.reason || "يرجى تسجيل الدخول بحساب المدير العام لرفع الصور إلى Firebase Storage");
+    }
+    const compressed = await compressImageFileToBlob(formFile);
+    const folder = fsCollection || section;
+    const storageRef = ref(storage, `${folder}/${recordId}/image_${Date.now()}.webp`);
+    const snapshot = await uploadBytes(storageRef, compressed.blob, {
+      contentType: compressed.blob.type || "image/webp",
+      customMetadata: { ownerId: authority.uid, section },
+    });
+    return await getDownloadURL(snapshot.ref);
+  };
+
   const handleSaveAdd = async (e: FormEvent) => {
     e.preventDefault();
-    if (isReadOnlyAudit) return;
+    if (isReadOnlyAudit || savingRecord) return;
     if (!formTitle.trim()) return toastMessage("يرجى إدخال العنوان");
-    const newItem: AdminRecordItem = {
-      id: `${section.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-4)}`,
-      title: formTitle.trim(),
-      detail: formDetail.trim() || "بيانات معتمدة من الإدارة العامة",
-      status: formStatus,
-      date: new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(new Date()),
-    };
-    const next = [newItem, ...items];
-    setItems(next);
-    saveAdminSectionData(section, next);
-    await syncRecordToFirestore(newItem, "save", newItem.status === "نشط" || newItem.status === "معتمدة", true);
-    recordAdminAudit("إضافة سجل جديد", metaTitle, `إضافة: ${newItem.title} (${newItem.id})`);
-    toastMessage(`تمت إضافة ${newItem.title} بنجاح`);
-    setActiveModal(null);
+    const newId = `${section.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-4)}`;
+    setSavingRecord(true);
+    try {
+      const uploadedImage = supportsImages && formFile ? await resolveEditedImageUrl(newId, formImage.trim()) : formImage.trim();
+      const newItem: AdminRecordItem = {
+        id: newId,
+        title: formTitle.trim(),
+        detail: formDetail.trim() || "بيانات معتمدة من الإدارة العامة",
+        status: formStatus,
+        image: uploadedImage || undefined,
+        order: items.length + 1,
+        date: new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(new Date()),
+      };
+      const synced = await syncRecordToFirestore(newItem, "save", newItem.status === "نشط" || newItem.status === "معتمدة", true);
+      if (!synced) return;
+      const next = [newItem, ...items];
+      setItems(next);
+      saveAdminSectionData(section, next);
+      recordAdminAudit("إضافة سجل جديد", metaTitle, `إضافة: ${newItem.title} (${newItem.id})`);
+      toastMessage(`تمت إضافة ${newItem.title} وحفظه بنجاح`);
+      clearPendingImage();
+      setActiveModal(null);
+    } catch (err: any) {
+      toastMessage(err?.message || "تعذر رفع الصورة أو حفظ السجل");
+    } finally {
+      setSavingRecord(false);
+    }
   };
 
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
-    if (isReadOnlyAudit || !selectedItem || !formTitle.trim()) return;
-    const updatedItem: AdminRecordItem = {
-      ...selectedItem,
-      title: formTitle.trim(),
-      detail: formDetail.trim() || selectedItem.detail,
-      status: formStatus,
-      date: new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(new Date()),
-    };
-    const next = items.map((it) => (it.id === selectedItem.id ? updatedItem : it));
-    setItems(next);
-    saveAdminSectionData(section, next);
-    await syncRecordToFirestore(updatedItem, "save", updatedItem.status === "نشط" || updatedItem.status === "معتمدة");
-    recordAdminAudit("تعديل سجل", metaTitle, `تعديل: ${formTitle.trim()} (${selectedItem.id})`);
-    toastMessage(`تم حفظ تعديلات ${formTitle.trim()} بنجاح`);
-    setActiveModal(null);
-    setSelectedItem(null);
+    if (isReadOnlyAudit || !selectedItem || !formTitle.trim() || savingRecord) return;
+    setSavingRecord(true);
+    try {
+      const uploadedImage = supportsImages && formFile
+        ? await resolveEditedImageUrl(selectedItem.id, formImage || selectedItem.image || "")
+        : (formImage || selectedItem.image || "");
+      const updatedItem: AdminRecordItem = {
+        ...selectedItem,
+        title: formTitle.trim(),
+        detail: formDetail.trim() || selectedItem.detail,
+        status: formStatus,
+        image: uploadedImage || undefined,
+        date: new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(new Date()),
+      };
+      const synced = await syncRecordToFirestore(updatedItem, "save", updatedItem.status === "نشط" || updatedItem.status === "معتمدة");
+      if (!synced) return;
+      const next = items.map((it) => (it.id === selectedItem.id ? updatedItem : it));
+      setItems(next);
+      saveAdminSectionData(section, next);
+      recordAdminAudit("تعديل سجل", metaTitle, `تعديل: ${formTitle.trim()} (${selectedItem.id})`);
+      toastMessage(`تم حفظ تعديلات ${formTitle.trim()} بنجاح`);
+      clearPendingImage();
+      setActiveModal(null);
+      setSelectedItem(null);
+    } catch (err: any) {
+      toastMessage(err?.message || "تعذر حفظ التعديلات");
+    } finally {
+      setSavingRecord(false);
+    }
   };
 
   const handleConfirmDelete = async () => {
-    if (isReadOnlyAudit || !selectedItem) return;
-    const next = items.filter((it) => it.id !== selectedItem.id);
-    setItems(next);
-    saveAdminSectionData(section, next);
-    await syncRecordToFirestore(selectedItem, "delete");
-    recordAdminAudit("حذف آمن لسجل", metaTitle, `حذف: ${selectedItem.title} (${selectedItem.id})`);
-    toastMessage(`تم حذف ${selectedItem.title} بشكل آمن`);
-    setActiveModal(null);
-    setSelectedItem(null);
+    if (isReadOnlyAudit || !selectedItem || savingRecord) return;
+    setSavingRecord(true);
+    try {
+      const synced = await syncRecordToFirestore(selectedItem, "delete");
+      if (!synced) return;
+      const next = items.filter((it) => it.id !== selectedItem.id);
+      setItems(next);
+      saveAdminSectionData(section, next);
+      recordAdminAudit("حذف آمن لسجل", metaTitle, `حذف: ${selectedItem.title} (${selectedItem.id})`);
+      toastMessage(`تم حذف ${selectedItem.title} بشكل آمن`);
+      setActiveModal(null);
+      setSelectedItem(null);
+    } finally {
+      setSavingRecord(false);
+    }
   };
 
   const handleToggleStatus = async (item: AdminRecordItem) => {
-    if (isReadOnlyAudit) return;
-    const nextStatus: AdminRecordItem["status"] = item.status === "نشط" || item.status === "معتمدة" ? "متوقف" : "نشط";
-    const updatedItem = { ...item, status: nextStatus };
-    const next = items.map((it) => (it.id === item.id ? updatedItem : it));
-    setItems(next);
-    saveAdminSectionData(section, next);
-    await syncRecordToFirestore(updatedItem, "save", nextStatus === "نشط");
-    recordAdminAudit(nextStatus === "نشط" ? "تفعيل سجل" : "تعطيل سجل", metaTitle, `تغيير حالة: ${item.title} إلى ${nextStatus}`);
-    toastMessage(`تم ${nextStatus === "نشط" ? "تفعيل" : "تعطيل"} ${item.title}`);
+    if (isReadOnlyAudit || savingRecord) return;
+    setSavingRecord(true);
+    try {
+      const nextStatus: AdminRecordItem["status"] = item.status === "نشط" || item.status === "معتمدة" ? "متوقف" : "نشط";
+      const updatedItem = { ...item, status: nextStatus };
+      const synced = await syncRecordToFirestore(updatedItem, "save", nextStatus === "نشط");
+      if (!synced) return;
+      const next = items.map((it) => (it.id === item.id ? updatedItem : it));
+      setItems(next);
+      saveAdminSectionData(section, next);
+      recordAdminAudit(nextStatus === "نشط" ? "تفعيل سجل" : "تعطيل سجل", metaTitle, `تغيير حالة: ${item.title} إلى ${nextStatus}`);
+      toastMessage(`تم ${nextStatus === "نشط" ? "تفعيل" : "تعطيل"} ${item.title}`);
+    } finally {
+      setSavingRecord(false);
+    }
   };
 
   const handleApproveReject = async (item: AdminRecordItem, approve: boolean) => {
-    if (isReadOnlyAudit) return;
-    const nextStatus: AdminRecordItem["status"] = approve ? "معتمدة" : "مرفوضة";
-    const updatedItem = { ...item, status: nextStatus };
-    const next = items.map((it) => (it.id === item.id ? updatedItem : it));
-    setItems(next);
-    saveAdminSectionData(section, next);
-    await syncRecordToFirestore(updatedItem, "save", approve);
-    recordAdminAudit(approve ? "اعتماد رسمي" : "رفض طلب", metaTitle, `${approve ? "اعتماد" : "رفض"}: ${item.title} (${item.id})`);
-    toastMessage(approve ? `تم اعتماد ${item.title} ونشره` : `تم رفض ${item.title}`);
+    if (isReadOnlyAudit || savingRecord) return;
+    setSavingRecord(true);
+    try {
+      const nextStatus: AdminRecordItem["status"] = approve ? "معتمدة" : "مرفوضة";
+      const updatedItem = { ...item, status: nextStatus };
+      const synced = await syncRecordToFirestore(updatedItem, "save", approve);
+      if (!synced) return;
+      const next = items.map((it) => (it.id === item.id ? updatedItem : it));
+      setItems(next);
+      saveAdminSectionData(section, next);
+      recordAdminAudit(approve ? "اعتماد رسمي" : "رفض طلب", metaTitle, `${approve ? "اعتماد" : "رفض"}: ${item.title} (${item.id})`);
+      toastMessage(approve ? `تم اعتماد ${item.title} ونشره` : `تم رفض ${item.title}`);
+    } finally {
+      setSavingRecord(false);
+    }
+  };
+
+  const handleMoveOrder = async (item: AdminRecordItem, direction: -1 | 1) => {
+    if (!supportsOrdering || isReadOnlyAudit || savingRecord) return;
+    const ordered = [...items].sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999));
+    const idx = ordered.findIndex((it) => it.id === item.id);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= ordered.length) return;
+    [ordered[idx], ordered[targetIdx]] = [ordered[targetIdx], ordered[idx]];
+    const normalized = ordered.map((it, i) => ({ ...it, order: i + 1 }));
+    setSavingRecord(true);
+    try {
+      const okA = await syncRecordToFirestore(normalized[idx], "save");
+      const okB = await syncRecordToFirestore(normalized[targetIdx], "save");
+      if (!okA || !okB) return;
+      setItems(normalized);
+      saveAdminSectionData(section, normalized);
+      setSortBy("order");
+      recordAdminAudit("تعديل ترتيب السجلات", metaTitle, `تغيير ترتيب: ${item.title}`);
+      toastMessage(`تم تحديث ترتيب ${item.title}`);
+    } finally {
+      setSavingRecord(false);
+    }
   };
 
   const openEdit = (item: AdminRecordItem) => {
+    clearPendingImage();
     setSelectedItem(item);
     setFormTitle(item.title);
     setFormDetail(item.detail);
     setFormStatus(item.status);
+    setFormImage(item.image || "");
     setActiveModal("edit");
   };
 
@@ -7517,6 +7697,8 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
                   setFormTitle("");
                   setFormDetail("");
                   setFormStatus("نشط");
+                  setFormImage("");
+                  clearPendingImage();
                   setActiveModal("add");
                 }}
               >
@@ -7533,6 +7715,7 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
                 onChange={(e) => setSortBy(e.target.value as any)}
                 className="text-[10.5px] font-bold p-1.5 rounded-xl border border-slate-200 bg-white"
               >
+                {supportsOrdering && <option value="order">الترتيب</option>}
                 <option value="date">الأحدث</option>
                 <option value="name">الاسم</option>
                 <option value="status">الحالة</option>
@@ -7575,13 +7758,22 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
                   className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between gap-2"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <strong className="text-xs text-slate-900">{item.title}</strong>
-                        <span className="text-[9px] font-mono text-slate-400">({item.id})</span>
+                    <div className="flex items-start gap-2.5 min-w-0">
+                      {supportsImages && item.image && (
+                        <img
+                          src={item.image}
+                          alt={item.title}
+                          className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0 bg-slate-100"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <strong className="text-xs text-slate-900">{item.title}</strong>
+                          <span className="text-[9px] font-mono text-slate-400">({item.id})</span>
+                        </div>
+                        <p className="text-[10.5px] text-slate-500 mt-0.5">{item.detail}</p>
+                        <small className="text-[9px] text-slate-400 block mt-1">تاريخ: {item.date}</small>
                       </div>
-                      <p className="text-[10.5px] text-slate-500 mt-0.5">{item.detail}</p>
-                      <small className="text-[9px] text-slate-400 block mt-1">تاريخ: {item.date}</small>
                     </div>
                     <span
                       className={`text-[9.5px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
@@ -7599,10 +7791,44 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
                   {/* Actions Row */}
                   {!isReadOnlyAudit && (
                     <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-slate-100">
+                      {supportsOrdering && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={savingRecord}
+                            onClick={() => handleMoveOrder(item, -1)}
+                            title="تقديم للأعلى"
+                            className="p-1 rounded-md bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingRecord}
+                            onClick={() => handleMoveOrder(item, 1)}
+                            title="تأخير للأسفل"
+                            className="p-1 rounded-md bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </>
+                      )}
+                      {supportsImages && (
+                        <button
+                          type="button"
+                          disabled={savingRecord}
+                          className="px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-bold hover:bg-amber-100 flex items-center gap-1 disabled:opacity-50"
+                          onClick={() => openEdit(item)}
+                        >
+                          <Image className="w-3 h-3" />
+                          <span>تغيير الصورة</span>
+                        </button>
+                      )}
                       {(section === "establishments" || section === "stores" || section === "used" || section === "vehicles" || section === "referrals" || section === "professionals") && item.status !== "معتمدة" && (
                         <button
                           type="button"
-                          className="px-2.5 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 flex items-center gap-1"
+                          disabled={savingRecord}
+                          className="px-2.5 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 flex items-center gap-1 disabled:opacity-50"
                           onClick={() => handleApproveReject(item, true)}
                         >
                           <Check className="w-3 h-3" />
@@ -7612,7 +7838,8 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
                       {(section === "establishments" || section === "stores" || section === "used" || section === "vehicles" || section === "referrals" || section === "professionals") && item.status !== "مرفوضة" && (
                         <button
                           type="button"
-                          className="px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-bold hover:bg-amber-100 flex items-center gap-1"
+                          disabled={savingRecord}
+                          className="px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-bold hover:bg-amber-100 flex items-center gap-1 disabled:opacity-50"
                           onClick={() => handleApproveReject(item, false)}
                         >
                           <X className="w-3 h-3" />
@@ -7621,7 +7848,8 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
                       )}
                       <button
                         type="button"
-                        className="px-2.5 py-0.5 rounded-md bg-[#edf6f0] text-emerald-800 text-[10px] font-bold hover:bg-emerald-100 flex items-center gap-1"
+                        disabled={savingRecord}
+                        className="px-2.5 py-0.5 rounded-md bg-[#edf6f0] text-emerald-800 text-[10px] font-bold hover:bg-emerald-100 flex items-center gap-1 disabled:opacity-50"
                         onClick={() => handleToggleStatus(item)}
                       >
                         <Check className="w-3 h-3" />
@@ -7629,7 +7857,8 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
                       </button>
                       <button
                         type="button"
-                        className="px-2.5 py-0.5 rounded-md bg-[#eaf3f8] text-sky-800 text-[10px] font-bold hover:bg-sky-100 flex items-center gap-1"
+                        disabled={savingRecord}
+                        className="px-2.5 py-0.5 rounded-md bg-[#eaf3f8] text-sky-800 text-[10px] font-bold hover:bg-sky-100 flex items-center gap-1 disabled:opacity-50"
                         onClick={() => openEdit(item)}
                       >
                         <Pencil className="w-3 h-3" />
@@ -7637,7 +7866,8 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
                       </button>
                       <button
                         type="button"
-                        className="px-2.5 py-0.5 rounded-md bg-[#fdeeed] text-rose-700 text-[10px] font-bold hover:bg-rose-100 flex items-center gap-1"
+                        disabled={savingRecord}
+                        className="px-2.5 py-0.5 rounded-md bg-[#fdeeed] text-rose-700 text-[10px] font-bold hover:bg-rose-100 flex items-center gap-1 disabled:opacity-50"
                         onClick={() => openDelete(item)}
                       >
                         <Trash2 className="w-3 h-3" />
@@ -7700,11 +7930,25 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
                   <option value="متوقف">متوقف</option>
                 </select>
               </div>
+              {supportsImages && (
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">صورة السجل (اختياري)</label>
+                  <div className="flex items-center gap-2">
+                    {(formPreviewUrl || formImage) && (
+                      <img src={formPreviewUrl || formImage} alt="معاينة الصورة" className="w-12 h-12 rounded-xl object-cover border border-slate-300" />
+                    )}
+                    <label className="btn btn-outline text-xs cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" /> اختيار صورة من المعرض
+                      <input hidden type="file" accept="image/*" onChange={handlePickRecordImage} />
+                    </label>
+                  </div>
+                </div>
+              )}
               <div className="flex gap-2 pt-2">
-                <Button type="submit" kind="gold" className="flex-1 text-xs">
-                  <Check className="w-4 h-4" /> حفظ وإضافة السجل
+                <Button type="submit" kind="gold" className="flex-1 text-xs" disabled={savingRecord}>
+                  <Check className="w-4 h-4" /> {savingRecord ? "جارٍ الحفظ والرفع..." : "حفظ وإضافة السجل"}
                 </Button>
-                <Button type="button" kind="outline" className="text-xs" onClick={() => setActiveModal(null)}>
+                <Button type="button" kind="outline" className="text-xs" onClick={() => { clearPendingImage(); setActiveModal(null); }} disabled={savingRecord}>
                   إلغاء
                 </Button>
               </div>
@@ -7714,7 +7958,7 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
 
         {/* Modal: Edit Record */}
         {activeModal === "edit" && selectedItem && (
-          <Modal title={`تعديل السجل (${selectedItem.id})`} close={() => setActiveModal(null)}>
+          <Modal title={`تعديل السجل (${selectedItem.id})`} close={() => { clearPendingImage(); setActiveModal(null); }}>
             <form onSubmit={handleSaveEdit} className="space-y-3 text-right" dir="rtl">
               <div>
                 <label className="text-xs font-bold text-slate-700 block mb-1">الاسم أو العنوان *</label>
@@ -7747,11 +7991,38 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
                   <option value="متوقف">متوقف</option>
                 </select>
               </div>
+              {supportsImages && (
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">تغيير صورة السجل (ضغط + حفظ سحابي)</label>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {(formPreviewUrl || formImage || selectedItem.image) && (
+                      <img
+                        src={formPreviewUrl || formImage || selectedItem.image}
+                        alt="معاينة الصورة"
+                        className="w-14 h-14 rounded-xl object-cover border border-slate-300"
+                      />
+                    )}
+                    <label className="btn btn-outline text-xs cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" /> اختيار من المعرض
+                      <input hidden type="file" accept="image/*" onChange={handlePickRecordImage} />
+                    </label>
+                    {(formPreviewUrl || formImage) && (
+                      <button
+                        type="button"
+                        className="text-[11px] text-rose-700 font-bold px-2 py-1 rounded-lg bg-rose-50"
+                        onClick={() => { clearPendingImage(); setFormImage(""); }}
+                      >
+                        إزالة الصورة
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               <div className="flex gap-2 pt-2">
-                <Button type="submit" kind="gold" className="flex-1 text-xs">
-                  <Check className="w-4 h-4" /> حفظ التعديلات
+                <Button type="submit" kind="gold" className="flex-1 text-xs" disabled={savingRecord}>
+                  <Check className="w-4 h-4" /> {savingRecord ? "جارٍ الحفظ والرفع..." : "حفظ التعديلات"}
                 </Button>
-                <Button type="button" kind="outline" className="text-xs" onClick={() => setActiveModal(null)}>
+                <Button type="button" kind="outline" className="text-xs" onClick={() => { clearPendingImage(); setActiveModal(null); }} disabled={savingRecord}>
                   إلغاء
                 </Button>
               </div>
@@ -7931,11 +8202,13 @@ function ExchangeRateAdmin() {
         updatedAt: new Date().toISOString(),
       };
 
+      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => "") : "";
       const res = await fetch("/api/exchange-rates", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "x-requested-with": "XMLHttpRequest",
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
         credentials: "include",
         body: JSON.stringify(payloadData),
@@ -7944,12 +8217,15 @@ function ExchangeRateAdmin() {
       const json = ct && ct.includes("application/json") ? await res.json() : null;
       if (res.ok && json && json.success && json.data) {
         const approvedDoc: ExchangeRateData = { ...json.data, approved: true };
+        const authority = await verifyFirebaseAdminAuthority();
+        if (authority.isAdmin) {
+          await setDoc(doc(db, "settings", "exchangeRates"), approvedDoc, { merge: true }).catch((err) => {
+            logFirestoreError(err, OperationType.WRITE, "settings/exchangeRates");
+          });
+        }
         setCurrent(approvedDoc);
         safeStorage.setItem(exchangeRateStorageKey, JSON.stringify(approvedDoc));
         setHistory(approvedDoc.history || []);
-        if (auth.currentUser) {
-          await setDoc(doc(db, "settings", "exchangeRates"), approvedDoc, { merge: true }).catch(() => {});
-        }
         window.dispatchEvent(new Event("yafa-exchange-rates-updated"));
         recordAdminAudit("نشر أسعار الصرف", "إدارة أسعار الصرف", `SAR ${numeric[0]}/${numeric[1]} · USD ${numeric[2]}/${numeric[3]}`);
         toastMessage("تم اعتماد ونشر أسعار الصرف رسمياً لجميع المستخدمين بنجاح");
@@ -8026,9 +8302,13 @@ function ReferralAdmin() {
   const [items, setItems] = useState<AdminRecordItem[]>(() => loadAdminSectionData("referrals"));
 
   useEffect(() => {
-    getDocs(collection(db, "referrals"))
-      .then((snap) => {
-        if (!snap.empty) {
+    let active = true;
+    const loadRefs = async () => {
+      const check = await verifyFirebaseAdminAuthority();
+      if (!active || !check.isAdmin) return;
+      getDocs(collection(db, "referrals"))
+        .then((snap) => {
+          if (!active || snap.empty) return;
           const cloud: AdminRecordItem[] = snap.docs.map((d) => {
             const data = d.data() as any;
             return {
@@ -8046,9 +8326,11 @@ function ReferralAdmin() {
             saveAdminSectionData("referrals", merged);
             return merged;
           });
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+    };
+    void loadRefs();
+    return () => { active = false; };
   }, []);
 
   const updateRef = async (id: string, approve: boolean) => {
@@ -8101,26 +8383,36 @@ function ActivityImageAdmin() {
 
   const handleRemittanceImagePick = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (!file) return;
+    if (!file || uploadingRemittance) return;
     if (!file.type.startsWith("image/")) return toastMessage("اختر ملف صورة صالحًا");
     if (file.size > 15_000_000) return toastMessage("حجم الصورة يتجاوز 15MB");
 
+    const authority = await verifyFirebaseAdminAuthority();
+    if (!authority.isAdmin || !authority.uid) {
+      return toastMessage(authority.reason || "يرجى تسجيل الدخول بحساب المدير العام لتغيير الصورة");
+    }
+
     setUploadingRemittance(true);
     try {
-      const storageRef = ref(storage, `remittance/hero_${Date.now()}_${file.name}`);
-      const snapshot = await uploadBytes(storageRef, file);
+      const compressed = await compressImageFileToBlob(file);
+      const storageRef = ref(storage, `remittance/hero_${Date.now()}.webp`);
+      const snapshot = await uploadBytes(storageRef, compressed.blob, {
+        contentType: compressed.blob.type || "image/webp",
+        customMetadata: { ownerId: authority.uid },
+      });
       const downloadUrl = await getDownloadURL(snapshot.ref);
 
       await setDoc(doc(db, "settings", "remittanceHero"), {
         imageUrl: downloadUrl,
         updatedAt: new Date().toISOString(),
-        adminEmail: "majdaltrki8@gmail.com",
+        adminEmail: authority.email || "majdaltrki8@gmail.com",
       }, { merge: true });
 
       setRemittanceImageUrl(downloadUrl);
-      toastMessage("تم رفع وتغيير الصورة الرئيسية لقسم الاستعلام عن الحوالات وحفظها في Firebase بنجاح");
+      toastMessage("تم ضغط ورفع الصورة الرئيسية لقسم الاستعلام عن الحوالات وحفظها في Firebase بنجاح");
     } catch (err: any) {
-      toastMessage(`فشل رفع الصورة: ${err.message || "خطأ غير معروف"}`);
+      logFirestoreError(err, OperationType.WRITE, "settings/remittanceHero");
+      toastMessage(`فشل رفع أو حفظ الصورة: ${err.message || "تحقق من صلاحيات المدير"}`);
     } finally {
       setUploadingRemittance(false);
     }
@@ -8128,7 +8420,7 @@ function ActivityImageAdmin() {
 
   const pick = async (id: string, target: "card" | "banner", event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (!file) return;
+    if (!file || uploadingActivity) return;
     if (!file.type.startsWith("image/")) return toastMessage("اختر ملف صورة صالحًا");
     if (file.size > 8_000_000) return toastMessage("الحد الأقصى 8MB للصورة");
     setUploadingActivity(`${target}-${id}`);
@@ -8136,7 +8428,7 @@ function ActivityImageAdmin() {
       const res = await uploadImageWithFallback(file, `brand/activities/${target}_${id}_${Date.now()}_${file.name}`);
       if (target === "card") setDrafts((current) => ({ ...current, [id]: res.url }));
       else setBannerDrafts((current) => ({ ...current, [id]: res.url }));
-      toastMessage(res.cloud ? "تم رفع الصورة على Firebase Storage. اضغط حفظ لنشرها." : "تم تجهيز الصورة. اضغط حفظ لنشرها.");
+      toastMessage(res.cloud ? "تم ضغط ورفع الصورة على Firebase Storage. اضغط حفظ لنشرها." : "تم تجهيز الصورة. اضغط حفظ لنشرها.");
     } catch (err: any) {
       toastMessage(err?.message || "تعذر تجهيز الصورة");
     } finally {
@@ -8145,23 +8437,28 @@ function ActivityImageAdmin() {
   };
 
   const save = async () => {
+    if (saving) return;
     setSaving(true);
     try {
+      const authority = await verifyFirebaseAdminAuthority();
+      if (!authority.isAdmin) {
+        toastMessage(authority.reason || "يرجى تسجيل الدخول بحساب المدير العام لحفظ التعديلات في Firebase");
+        return;
+      }
+      await setDoc(doc(db, "settings", "activityImages"), {
+        cards: drafts,
+        banners: bannerDrafts,
+        updatedAt: new Date().toISOString(),
+      }, { merge: true });
       safeStorage.setItem(activityImageStorageKey, JSON.stringify(drafts));
       safeStorage.setItem(activityBannerStorageKey, JSON.stringify(bannerDrafts));
-      if (auth.currentUser) {
-        await setDoc(doc(db, "settings", "activityImages"), {
-          cards: drafts,
-          banners: bannerDrafts,
-          updatedAt: new Date().toISOString(),
-        }, { merge: true }).catch((err) => logFirestoreError(err, OperationType.WRITE, "settings/activityImages"));
-      }
       window.dispatchEvent(new Event("yafa-activity-images"));
       window.dispatchEvent(new Event("yafa-activity-banners"));
       recordAdminAudit("تحديث صور الأنشطة", "إدارة الصور", "نشر صور بطاقات وبنرات الأنشطة للزوار");
       toastMessage("تم نشر صور البطاقات والبنرات لجميع الزوار بنجاح");
-    } catch {
-      toastMessage("فشل الحفظ: مساحة التخزين غير كافية");
+    } catch (err: any) {
+      logFirestoreError(err, OperationType.WRITE, "settings/activityImages");
+      toastMessage(`فشل الحفظ: ${err?.message || "تعذر الحفظ في Firestore"}`);
     } finally {
       setSaving(false);
     }
@@ -8244,22 +8541,27 @@ function CarouselAdmin() {
     }
   };
   const publish = async () => {
+    if (publishing) return;
     if (drafts.some((ad) => !safeAdRoutes.some(([, path]) => path === ad.route))) return toastMessage("فشل النشر: يوجد رابط غير آمن للزائر");
     if (drafts.some((ad) => ad.startsAt && ad.endsAt && ad.startsAt > ad.endsAt)) return toastMessage("فشل النشر: تاريخ النهاية يسبق تاريخ البداية");
     setPublishing(true);
     try {
-      safeStorage.setItem(carouselStorageKey, JSON.stringify(drafts));
-      if (auth.currentUser) {
-        await setDoc(doc(db, "settings", "carousel"), {
-          items: drafts,
-          updatedAt: new Date().toISOString(),
-        }, { merge: true }).catch((err) => logFirestoreError(err, OperationType.WRITE, "settings/carousel"));
+      const authority = await verifyFirebaseAdminAuthority();
+      if (!authority.isAdmin) {
+        toastMessage(authority.reason || "يرجى تسجيل الدخول بحساب المدير العام لحفظ الإعلانات في Firebase");
+        return;
       }
+      await setDoc(doc(db, "settings", "carousel"), {
+        items: drafts,
+        updatedAt: new Date().toISOString(),
+      }, { merge: true });
+      safeStorage.setItem(carouselStorageKey, JSON.stringify(drafts));
       window.dispatchEvent(new Event("yafa-carousel-published"));
       recordAdminAudit("نشر الإعلانات المتحركة", "الإعلانات المتحركة", `نشر ${drafts.length} إعلانات على الصفحة الرئيسية`);
       toastMessage("تم نشر الإعلانات وإظهارها للزوار بنجاح");
-    } catch {
-      toastMessage("فشل النشر: مساحة التخزين غير كافية");
+    } catch (err: any) {
+      logFirestoreError(err, OperationType.WRITE, "settings/carousel");
+      toastMessage(`فشل النشر: ${err?.message || "تعذر الحفظ في Firestore"}`);
     } finally {
       setPublishing(false);
     }
@@ -8979,10 +9281,10 @@ function VisitorProfessionalsPage() {
                   e.currentTarget.src = defaultAvatar;
                 }}
               />
-              <span className="badge">
-                {pro.localPending && !pro.approved ? "قيد المراجعة" : pro.specialty}
-              </span>
               <div>
+                <span className="store-card-tag">
+                  {pro.localPending && !pro.approved ? "قيد المراجعة" : pro.specialty}
+                </span>
                 <h3>{pro.name}</h3>
                 <p>
                   <Wrench /> {pro.specialty}

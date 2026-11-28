@@ -5,6 +5,9 @@ import crypto from 'crypto'
 import config from '@payload-config'
 import { getPayload } from 'payload'
 import { defaultAppearance, type AppAppearance } from '@/lib/appearance'
+import firebaseConfig from '../../../../firebase-applet-config.json'
+
+const AUTHORIZED_ADMIN_EMAILS = new Set(['majdaltrki8@gmail.com'])
 
 const DATA_DIR = path.join(process.cwd(), 'data')
 const APPEARANCE_FILE = path.join(DATA_DIR, 'appearance.json')
@@ -95,6 +98,35 @@ function verifyTimingSafeKey(providedKey: string): boolean {
 
 import { verifySessionToken } from '@/lib/session'
 
+async function verifyFirebaseAdminIdToken(idToken: string): Promise<boolean> {
+  if (!idToken || idToken.split('.').length !== 3) return false
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      },
+    )
+    if (!res.ok) return false
+    const data = await res.json()
+    const user = data?.users?.[0]
+    if (!user?.localId) return false
+    const email = String(user.email || '').toLowerCase()
+    let hasCustomClaimAdmin = false
+    if (typeof user.customAttributes === 'string' && user.customAttributes.trim()) {
+      try {
+        const parsed = JSON.parse(user.customAttributes)
+        hasCustomClaimAdmin = parsed?.admin === true
+      } catch {}
+    }
+    return hasCustomClaimAdmin || AUTHORIZED_ADMIN_EMAILS.has(email)
+  } catch {
+    return false
+  }
+}
+
 async function verifyAdminAuth(req: NextRequest, bodyKey?: string): Promise<{ authorized: boolean; reason?: string }> {
   // 1. Check custom admin header
   const customKey = req.headers.get('x-admin-key') || req.headers.get('x-admin-token')
@@ -102,13 +134,18 @@ async function verifyAdminAuth(req: NextRequest, bodyKey?: string): Promise<{ au
     return { authorized: true }
   }
 
-  // 2. Check Authorization Bearer header
+  // 2. Check Authorization Bearer header (admin key OR Firebase Admin ID token)
   const authHeader = req.headers.get('authorization')
   if (authHeader) {
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim()
-    if (verifyTimingSafeKey(token)) {
+    if (verifyTimingSafeKey(token) || (await verifyFirebaseAdminIdToken(token))) {
       return { authorized: true }
     }
+  }
+
+  const fbHeaderToken = req.headers.get('x-firebase-id-token')
+  if (fbHeaderToken && (await verifyFirebaseAdminIdToken(fbHeaderToken.trim()))) {
+    return { authorized: true }
   }
 
   // 3. Check admin key in payload body
@@ -230,14 +267,7 @@ export async function POST(req: NextRequest) {
       // Non-fatal
     }
 
-    // Sync to Firestore cloud database
-    try {
-      const { db } = await import('@/lib/firebase')
-      const { doc, setDoc } = await import('firebase/firestore')
-      await setDoc(doc(db, 'settings', 'appearance'), newAppearance)
-    } catch {
-      // Non-fatal if offline
-    }
+    // Firestore settings/appearance write is executed by the authenticated Admin client session.
 
     return NextResponse.json({
       success: true,

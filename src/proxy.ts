@@ -1,6 +1,4 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import payloadConfig from '@payload-config'
-import { getPayload } from 'payload'
 import { verifySessionToken } from '@/lib/session'
 
 const adminSections = new Set([
@@ -50,6 +48,10 @@ const payloadAdminPrefixes = [
 async function hasVerifiedPayloadAdmin(request: NextRequest): Promise<boolean> {
   if (!request.cookies.has('payload-token')) return false
   try {
+    const [{ default: payloadConfig }, { getPayload }] = await Promise.all([
+      import('@payload-config'),
+      import('payload'),
+    ])
     const payload = await getPayload({ config: payloadConfig })
     const { user } = await payload.auth({ headers: request.headers })
     return Boolean(user && user.collection === 'admins')

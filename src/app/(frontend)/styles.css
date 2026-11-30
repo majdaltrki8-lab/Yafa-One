@@ -679,5 +679,47 @@ input:focus,select:focus,textarea:focus { border-color: var(--gold); box-shadow:
   background: linear-gradient(180deg, rgba(218, 174, 84, 0.88), #c7942c);
 }
 
+/* Unified Image Rounded Corners (24px for banners/heroes, 16px for cards/small images) with overflow hidden */
+.store-card img,
+.product-card img,
+.list-card img,
+.activity-admin-grid article > img,
+.activity-admin-previews img,
+.media-grid img,
+.carousel-editor-preview img,
+.owner-image-grid img,
+.store-profile-media img,
+.fuel-card-banner img,
+.detail-hero img,
+article img,
+figure img {
+  border-radius: 16px !important;
+  overflow: hidden;
+  object-fit: cover;
+}
+
+.store-card,
+.product-card,
+.list-card,
+.media-grid article,
+.activity-admin-grid article,
+.owner-image-grid figure,
+.detail-card {
+  border-radius: 20px !important;
+  overflow: hidden;
+}
+
+.scenic-hero,
+.activity-cover-hero,
+.finance-hero,
+.detail-hero,
+.activity-cover-media,
+.store-profile-media,
+.fuel-card-banner {
+  border-radius: 24px !important;
+  overflow: hidden;
+}
+
+
 
 

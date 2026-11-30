@@ -344,7 +344,7 @@ export async function issueWhatsAppOtp(params: {
       code: 'WHATSAPP_NOT_CONFIGURED',
       missingEnv: wa.missingEnv,
       error:
-        'خدمة WhatsApp Business Cloud API غير مهيأة على الخادم بعد (مطلوب WHATSAPP_ACCESS_TOKEN و WHATSAPP_PHONE_NUMBER_ID). لن يتم إرسال رمز وهمي.',
+        'خدمة WhatsApp Business Cloud API غير مهيأة على الخادم. لإكمال ربط واتساب وإرسال رموز التحقق الحقيقية، يرجى توفير متغيرات البيئة التالية: WHATSAPP_ACCESS_TOKEN (رمز الوصول لنظام واتساب للأعمال) و WHATSAPP_PHONE_NUMBER_ID (معرّف رقم الهاتف المرسل)، واختيارياً WHATSAPP_TEMPLATE_NAME.',
     }
   }
 

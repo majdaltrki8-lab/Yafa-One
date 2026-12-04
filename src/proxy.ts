@@ -45,6 +45,23 @@ const payloadAdminPrefixes = [
   '/admin/reset',
 ]
 
+function applyProxySecurityHeaders(request: NextRequest, response: NextResponse): NextResponse {
+  response.headers.set('X-Content-Type-Options', 'nosniff')
+  response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin')
+  response.headers.set('X-DNS-Prefetch-Control', 'off')
+  response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)')
+
+  const proto = (request.headers.get('x-forwarded-proto') || request.nextUrl.protocol || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+  if (proto === 'https' || proto === 'https:') {
+    response.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  }
+
+  return response
+}
+
 async function hasVerifiedPayloadAdmin(request: NextRequest): Promise<boolean> {
   if (!request.cookies.has('payload-token')) return false
   try {
@@ -64,7 +81,10 @@ export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl
   const session = await verifySessionToken(request.cookies.get('yafa-session')?.value)
 
-  const hasVerifiedAdminSession = session?.role === 'admin'
+  // Admin session requires verified email (when email-based) or signed Payload/key session
+  const hasVerifiedAdminSession =
+    session?.role === 'admin' && session?.emailVerified !== false
+
   const needsAdminCheck =
     pathname.startsWith('/management') ||
     pathname === '/audit' ||
@@ -85,9 +105,9 @@ export async function proxy(request: NextRequest) {
     if (!hasVerifiedAdminSession && !hasPayloadSession) {
       const loginUrl = new URL('/auth/admin-login', request.url)
       loginUrl.searchParams.set('return', pathname)
-      return NextResponse.redirect(loginUrl)
+      return applyProxySecurityHeaders(request, NextResponse.redirect(loginUrl))
     }
-    return NextResponse.next()
+    return applyProxySecurityHeaders(request, NextResponse.next())
   }
 
   // Owner Portal Routes
@@ -97,17 +117,17 @@ export async function proxy(request: NextRequest) {
       pathname === '/owner/signup' ||
       pathname === '/owner/submitted'
     ) {
-      return NextResponse.next()
+      return applyProxySecurityHeaders(request, NextResponse.next())
     }
 
-    // Protected owner routes: require verified owner session
-    if (session?.role !== 'owner') {
+    // Protected owner routes: require verified owner session with verified email
+    if (session?.role !== 'owner' || session?.emailVerified !== true) {
       const loginUrl = new URL('/auth/owner-login', request.url)
       loginUrl.searchParams.set('return', pathname)
-      return NextResponse.redirect(loginUrl)
+      return applyProxySecurityHeaders(request, NextResponse.redirect(loginUrl))
     }
 
-    return NextResponse.next()
+    return applyProxySecurityHeaders(request, NextResponse.next())
   }
 
   // Admin Portal Routes
@@ -116,7 +136,7 @@ export async function proxy(request: NextRequest) {
       pathname === '/admin' ||
       payloadAdminPrefixes.some((prefix) => pathname.startsWith(prefix))
     ) {
-      return NextResponse.next()
+      return applyProxySecurityHeaders(request, NextResponse.next())
     }
 
     const section = pathname.split('/')[2] || 'dashboard'
@@ -124,17 +144,17 @@ export async function proxy(request: NextRequest) {
     if (!hasVerifiedAdminSession && !hasPayloadSession) {
       const loginUrl = new URL('/auth/admin-login', request.url)
       loginUrl.searchParams.set('return', pathname)
-      return NextResponse.redirect(loginUrl)
+      return applyProxySecurityHeaders(request, NextResponse.redirect(loginUrl))
     }
 
     if (adminSections.has(section)) {
-      return NextResponse.rewrite(new URL('/legacy', request.url))
+      return applyProxySecurityHeaders(request, NextResponse.rewrite(new URL('/legacy', request.url)))
     }
 
-    return NextResponse.redirect(new URL('/admin/dashboard', request.url))
+    return applyProxySecurityHeaders(request, NextResponse.redirect(new URL('/admin/dashboard', request.url)))
   }
 
-  return NextResponse.next()
+  return applyProxySecurityHeaders(request, NextResponse.next())
 }
 
 export const config = {

@@ -1,4 +1,5 @@
 import { initializeApp, getApps, getApp } from 'firebase/app'
+import { initializeAppCheck, ReCaptchaV3Provider, getToken as getAppCheckToken, type AppCheck } from 'firebase/app-check'
 import { getAuth, browserLocalPersistence, setPersistence, RecaptchaVerifier, signInWithPhoneNumber, type ConfirmationResult } from 'firebase/auth'
 import { getFirestore, initializeFirestore, doc, getDocFromServer, collection, getDocs, setDoc, updateDoc } from 'firebase/firestore'
 import { getStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage'
@@ -6,6 +7,80 @@ import firebaseConfig from '../../firebase-applet-config.json'
 
 // Initialize Firebase App singleton
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig)
+
+// Safe Web Firebase App Check initialization (non-enforced until configured & verified in Firebase Console)
+let appCheckInstance: AppCheck | null = null
+let appCheckInitError: string | null = null
+
+export function initFirebaseAppCheck(): AppCheck | null {
+  if (typeof window === 'undefined') return null
+  if (appCheckInstance) return appCheckInstance
+
+  const siteKey = (process.env.NEXT_PUBLIC_FIREBASE_APP_CHECK_SITE_KEY || '').trim()
+  if (!siteKey) return null
+
+  try {
+    if (process.env.NODE_ENV !== 'production' && process.env.NEXT_PUBLIC_FIREBASE_APP_CHECK_DEBUG_TOKEN) {
+      ;(window as any).FIREBASE_APPCHECK_DEBUG_TOKEN = process.env.NEXT_PUBLIC_FIREBASE_APP_CHECK_DEBUG_TOKEN
+    }
+    appCheckInstance = initializeAppCheck(app, {
+      provider: new ReCaptchaV3Provider(siteKey),
+      isTokenAutoRefreshEnabled: true,
+    })
+    appCheckInitError = null
+    return appCheckInstance
+  } catch (err: any) {
+    appCheckInitError = err?.message || 'تعذر تهيئة Firebase App Check'
+    return null
+  }
+}
+
+if (typeof window !== 'undefined') {
+  initFirebaseAppCheck()
+}
+
+export async function getAppCheckDiagnosticStatus(): Promise<{
+  configured: boolean
+  initialized: boolean
+  tokenVerified: boolean
+  message: string
+}> {
+  const siteKey = (process.env.NEXT_PUBLIC_FIREBASE_APP_CHECK_SITE_KEY || '').trim()
+  if (!siteKey) {
+    return {
+      configured: false,
+      initialized: false,
+      tokenVerified: false,
+      message: 'App Check جاهز برمجياً (غير مفروض بعد). أضف NEXT_PUBLIC_FIREBASE_APP_CHECK_SITE_KEY للاختبار قبل التفعيل الإلزامي.',
+    }
+  }
+  const instance = initFirebaseAppCheck()
+  if (!instance) {
+    return {
+      configured: true,
+      initialized: false,
+      tokenVerified: false,
+      message: appCheckInitError || 'فشلت تهيئة Firebase App Check',
+    }
+  }
+  try {
+    const res = await getAppCheckToken(instance, false)
+    const ok = Boolean(res?.token && res.token.length > 10)
+    return {
+      configured: true,
+      initialized: true,
+      tokenVerified: ok,
+      message: ok ? 'تم إصدار رمز Firebase App Check والتحقق منه بنجاح' : 'تمت التهيئة لكن تعذر استلام الرمز',
+    }
+  } catch {
+    return {
+      configured: true,
+      initialized: true,
+      tokenVerified: false,
+      message: 'تمت تهيئة App Check لكن فشل الحصول على رمز الاختبار (تحقق من إعداد reCAPTCHA في Firebase Console)',
+    }
+  }
+}
 
 // Services with resilient long polling configuration
 export const db = (() => {

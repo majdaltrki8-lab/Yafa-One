@@ -38,6 +38,7 @@ import {
   persistAppImageSlot,
   resolveSlotImages,
   resolveSlotPrimaryImage,
+  safeDeleteStorageObjectIfUnused,
   updateCategoryImageFirestore,
   updateEstablishmentImagesFirestore,
   updateProductImagesFirestore,
@@ -231,9 +232,11 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
     route: string
   } | null>(null)
 
-  // UI feedbacks
+  // UI feedbacks & upload lock
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null)
+  const inFlightRef = useRef<boolean>(false)
 
   // Modals
   const [editorState, setEditorState] = useState<PendingEditor | null>(null)
@@ -505,14 +508,16 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
     width: number
     height: number
   }) => {
-    if (!editorState) return
+    if (!editorState || inFlightRef.current) return
+    inFlightRef.current = true
+    setUploadProgress(0)
     const ext = blob.type.includes('png') ? 'png' : blob.type.includes('jpeg') ? 'jpg' : 'webp'
 
-    if (editorState.target === 'slot') {
-      const { slot, mode, targetImageId } = editorState
-      setBusyKey(slot.id)
-      try {
-        const { url, storagePath } = await uploadAppImageToStorage(blob, slot.id, ext)
+    try {
+      if (editorState.target === 'slot') {
+        const { slot, mode, targetImageId } = editorState
+        setBusyKey(slot.id)
+        const { url, storagePath } = await uploadAppImageToStorage(blob, slot.id, ext, (pct) => setUploadProgress(pct))
         const currentImages = resolveSlotImages(registry, slot.id)
         const nowIso = new Date().toISOString()
 
@@ -544,7 +549,20 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
           nextImages = [...currentImages, newEntry]
         }
 
-        await persistAppImageSlot(slot.id, nextImages, currentImages)
+        const savedOverride = await persistAppImageSlot(slot.id, nextImages, currentImages)
+        // Clean up any evicted history images beyond the 20-item undo buffer
+        if (currentImages.length > 20) {
+          const keptIds = new Set((savedOverride.previousImages || []).map((i) => i.id))
+          for (const evicted of currentImages) {
+            if (!keptIds.has(evicted.id)) {
+              void safeDeleteStorageObjectIfUnused(evicted.storagePath || evicted.url, {
+                collection: 'appImages',
+                appImageSlotId: slot.id,
+              })
+            }
+          }
+        }
+
         onAudit?.(mode === 'replace' ? 'تغيير صورة تطبيق' : 'إضافة صورة تطبيق', `${slot.pageName} (${slot.id})`)
         showFeedback(
           'success',
@@ -553,102 +571,124 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
             : `تمت إضافة ونشر الصورة الجديدة في «${slot.pageName}» بنجاح.`,
         )
         setEditorState(null)
-      } catch (err: any) {
-        showFeedback('error', err?.message || 'حدث خطأ أثناء رفع الصورة إلى Firebase.')
-        throw err
-      } finally {
-        setBusyKey(null)
+        return
       }
-      return
-    }
 
-    if (editorState.target === 'store') {
-      const { storeId, storeName, field, galleryIndex } = editorState
-      setBusyKey(`store-${storeId}`)
-      try {
-        const { url } = await uploadAdminEntityImageToStorage(blob, 'establishments', storeId, ext)
+      if (editorState.target === 'store') {
+        const { storeId, storeName, field, galleryIndex } = editorState
+        setBusyKey(`store-${storeId}`)
+        const { url } = await uploadAdminEntityImageToStorage(blob, 'establishments', storeId, ext, (pct) =>
+          setUploadProgress(pct),
+        )
         const targetStore = stores.find((s) => s.id === storeId)
         const existingGallery = Array.isArray(targetStore?.gallery) ? [...targetStore.gallery] : []
+        let oldUrl: string | undefined
 
         if (field === 'logo') {
+          oldUrl = targetStore?.logo || targetStore?.logoUrl
           await updateEstablishmentImagesFirestore(storeId, { logo: url }, storeName)
+          setStores((prev) => prev.map((s) => (s.id === storeId ? { ...s, logo: url, logoUrl: url } : s)))
         } else if (field === 'coverImage') {
+          oldUrl = targetStore?.coverImage
           await updateEstablishmentImagesFirestore(storeId, { coverImage: url }, storeName)
+          setStores((prev) => prev.map((s) => (s.id === storeId ? { ...s, coverImage: url } : s)))
         } else if (field === 'gallery_add') {
-          await updateEstablishmentImagesFirestore(storeId, { gallery: [...existingGallery, url] }, storeName)
+          const nextGallery = [...existingGallery, url]
+          await updateEstablishmentImagesFirestore(storeId, { gallery: nextGallery }, storeName)
+          setStores((prev) => prev.map((s) => (s.id === storeId ? { ...s, gallery: nextGallery } : s)))
         } else if (field === 'gallery_replace' && typeof galleryIndex === 'number') {
+          oldUrl = existingGallery[galleryIndex]
           existingGallery[galleryIndex] = url
           await updateEstablishmentImagesFirestore(storeId, { gallery: existingGallery }, storeName)
+          setStores((prev) => prev.map((s) => (s.id === storeId ? { ...s, gallery: existingGallery } : s)))
+        }
+
+        if (oldUrl && oldUrl !== url) {
+          void safeDeleteStorageObjectIfUnused(oldUrl, { collection: 'establishments', docId: storeId })
         }
 
         onAudit?.('تحديث صور متجر', `${storeName} (${field})`)
         showFeedback('success', `تم حفظ ونشر الصورة الجديدة لمتجر «${storeName}» في Firebase بنجاح.`)
         setEditorState(null)
-      } catch (err: any) {
-        showFeedback('error', err?.message || 'تعذر حفظ صورة المتجر.')
-        throw err
-      } finally {
-        setBusyKey(null)
+        return
       }
-      return
-    }
 
-    if (editorState.target === 'category') {
-      const { catId, catName, subIndex } = editorState
-      setBusyKey(`cat-${catId}`)
-      try {
-        const { url } = await uploadAdminEntityImageToStorage(blob, 'categories', catId, ext)
+      if (editorState.target === 'category') {
+        const { catId, catName, subIndex } = editorState
+        setBusyKey(`cat-${catId}`)
+        const { url } = await uploadAdminEntityImageToStorage(blob, 'categories', catId, ext, (pct) =>
+          setUploadProgress(pct),
+        )
         const targetCat = categories.find((c) => c.id === catId)
+        let oldUrl: string | undefined
+
         if (typeof subIndex === 'number' && targetCat?.subcategories) {
+          oldUrl = targetCat.subcategories[subIndex]?.imageUrl
           const nextSubs = targetCat.subcategories.map((sub, i) =>
             i === subIndex ? { ...sub, imageUrl: url } : sub,
           )
           await updateCategoryImageFirestore(catId, targetCat.imageUrl || url, catName, nextSubs)
+          setCategories((prev) => prev.map((c) => (c.id === catId ? { ...c, subcategories: nextSubs } : c)))
         } else {
+          oldUrl = targetCat?.imageUrl
           await updateCategoryImageFirestore(catId, url, catName, targetCat?.subcategories)
+          setCategories((prev) => prev.map((c) => (c.id === catId ? { ...c, imageUrl: url } : c)))
         }
+
+        if (oldUrl && oldUrl !== url) {
+          void safeDeleteStorageObjectIfUnused(oldUrl, { collection: 'categories', docId: catId })
+        }
+
         onAudit?.('تحديث صورة قسم', `${catName}`)
         showFeedback('success', `تم حفظ ونشر صورة قسم «${catName}» بنجاح.`)
         setEditorState(null)
-      } catch (err: any) {
-        showFeedback('error', err?.message || 'تعذر حفظ صورة القسم.')
-        throw err
-      } finally {
-        setBusyKey(null)
+        return
       }
-      return
-    }
 
-    if (editorState.target === 'product') {
-      const { productId, productName, mode, imageIndex } = editorState
-      setBusyKey(`prod-${productId}`)
-      try {
-        const { url } = await uploadAdminEntityImageToStorage(blob, 'products', productId, ext)
+      if (editorState.target === 'product') {
+        const { productId, productName, mode, imageIndex } = editorState
+        setBusyKey(`prod-${productId}`)
+        const { url } = await uploadAdminEntityImageToStorage(blob, 'products', productId, ext, (pct) =>
+          setUploadProgress(pct),
+        )
         const targetProd = products.find((p) => p.id === productId)
         const currentImgs = Array.isArray(targetProd?.images) ? [...targetProd.images] : []
+        let oldUrl: string | undefined
+
         if (mode === 'replace' && typeof imageIndex === 'number') {
+          oldUrl = currentImgs[imageIndex]
           currentImgs[imageIndex] = url
         } else {
           currentImgs.push(url)
         }
         await updateProductImagesFirestore(productId, currentImgs, productName)
+        setProducts((prev) => prev.map((p) => (p.id === productId ? { ...p, images: currentImgs } : p)))
+
+        if (oldUrl && oldUrl !== url) {
+          void safeDeleteStorageObjectIfUnused(oldUrl, { collection: 'products', docId: productId })
+        }
+
         onAudit?.('تحديث صور منتج', `${productName} (مع الحفاظ على السعر)`)
         showFeedback('success', `تم تحديث صور منتج «${productName}» مع الحفاظ الكامل على السعر والتفاصيل.`)
         setEditorState(null)
-      } catch (err: any) {
-        showFeedback('error', err?.message || 'تعذر حفظ صورة المنتج.')
-        throw err
-      } finally {
-        setBusyKey(null)
       }
+    } catch (err: any) {
+      showFeedback('error', err?.message || 'حدث خطأ أثناء رفع أو حفظ الصورة في Firebase.')
+      throw err
+    } finally {
+      inFlightRef.current = false
+      setBusyKey(null)
+      setUploadProgress(null)
     }
   }
 
   const handleSetPrimary = async (slot: AppImageSlotDef, imageId: string) => {
+    if (inFlightRef.current) return
     if (!authStatus.isAdmin) {
       showFeedback('error', authStatus.reason || 'غير مصرح بهذا الإجراء.')
       return
     }
+    inFlightRef.current = true
     setBusyKey(slot.id)
     try {
       const currentImages = resolveSlotImages(registry, slot.id)
@@ -662,11 +702,43 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
     } catch (err: any) {
       showFeedback('error', err?.message || 'تعذر تعيين الصورة الرئيسية.')
     } finally {
+      inFlightRef.current = false
+      setBusyKey(null)
+    }
+  }
+
+  const handleToggleSlideActive = async (slot: AppImageSlotDef, imageId: string) => {
+    if (inFlightRef.current) return
+    if (!authStatus.isAdmin) {
+      showFeedback('error', authStatus.reason || 'غير مصرح بهذا الإجراء.')
+      return
+    }
+    inFlightRef.current = true
+    setBusyKey(slot.id)
+    try {
+      const currentImages = resolveSlotImages(registry, slot.id)
+      let toggledActive = true
+      const nextImages = currentImages.map((img) => {
+        if (img.id !== imageId) return img
+        toggledActive = img.active === false
+        return { ...img, active: toggledActive, updatedAt: new Date().toISOString() }
+      })
+      await persistAppImageSlot(slot.id, nextImages, currentImages)
+      onAudit?.(toggledActive ? 'نشر بنر/صورة' : 'إلغاء نشر بنر/صورة', `${slot.pageName} -> ${imageId}`)
+      showFeedback(
+        'success',
+        toggledActive ? `تم نشر الصورة للزوار في «${slot.pageName}».` : `تم إيقاف نشر الصورة مؤقتاً في «${slot.pageName}».`,
+      )
+    } catch (err: any) {
+      showFeedback('error', err?.message || 'تعذر تحديث حالة النشر.')
+    } finally {
+      inFlightRef.current = false
       setBusyKey(null)
     }
   }
 
   const handleReorder = async (slot: AppImageSlotDef, index: number, direction: -1 | 1) => {
+    if (inFlightRef.current) return
     if (!authStatus.isAdmin) {
       showFeedback('error', authStatus.reason || 'غير مصرح بهذا الإجراء.')
       return
@@ -675,6 +747,7 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
     const targetIdx = index + direction
     if (targetIdx < 0 || targetIdx >= currentImages.length) return
 
+    inFlightRef.current = true
     setBusyKey(slot.id)
     try {
       const reordered = [...currentImages]
@@ -688,15 +761,17 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
     } catch (err: any) {
       showFeedback('error', err?.message || 'تعذر حفظ ترتيب الصور.')
     } finally {
+      inFlightRef.current = false
       setBusyKey(null)
     }
   }
 
   const handleSaveSlideRouteMeta = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!editingSlideRoute) return
+    if (!editingSlideRoute || inFlightRef.current) return
     const slot = allSlotDefs.find((s) => s.id === editingSlideRoute.slotId)
     if (!slot) return
+    inFlightRef.current = true
     setBusyKey(slot.id)
     try {
       const currentImages = resolveSlotImages(registry, slot.id)
@@ -717,110 +792,111 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
     } catch (err: any) {
       showFeedback('error', err?.message || 'تعذر حفظ بيانات البنر.')
     } finally {
+      inFlightRef.current = false
       setBusyKey(null)
     }
   }
 
   const handleConfirmDelete = async () => {
-    if (!deleteConfirm) return
+    if (!deleteConfirm || inFlightRef.current) return
     if (!authStatus.isAdmin) {
       showFeedback('error', authStatus.reason || 'غير مصرح بالحذف.')
       setDeleteConfirm(null)
       return
     }
+    inFlightRef.current = true
 
-    if (deleteConfirm.kind === 'slot') {
-      const { slot, image } = deleteConfirm
-      setBusyKey(slot.id)
-      try {
+    try {
+      if (deleteConfirm.kind === 'slot') {
+        const { slot, image } = deleteConfirm
+        setBusyKey(slot.id)
         const currentImages = resolveSlotImages(registry, slot.id)
         const remaining = currentImages.filter((i) => i.id !== image.id)
         const nextImages = remaining.length > 0 ? remaining : [...slot.defaultImages]
+        // Filter deleted image from previousImages so no dangling Storage reference prevents cleanup
+        const filteredPrev = currentImages.filter((i) => i.id !== image.id && i.url !== image.url)
 
-        await persistAppImageSlot(slot.id, nextImages, currentImages)
+        await persistAppImageSlot(slot.id, nextImages, filteredPrev)
+        void safeDeleteStorageObjectIfUnused(image.storagePath || image.url, {
+          collection: 'appImages',
+          appImageSlotId: slot.id,
+        })
         onAudit?.('حذف صورة من التطبيق', `${slot.pageName} (${image.id})`)
         showFeedback(
           'success',
           remaining.length > 0
-            ? `تم حذف الصورة من «${slot.pageName}» وحفظ النسخة السابقة للاستعادة عند الحاجة.`
+            ? `تم حذف الصورة من «${slot.pageName}» وتحديث قاعدة البيانات والتخزين السحابي بنجاح.`
             : `تم حذف الصورة المخصصة وإرجاع الصورة الافتراضية الآمنة في «${slot.pageName}».`,
         )
         setDeleteConfirm(null)
-      } catch (err: any) {
-        showFeedback('error', err?.message || 'تعذر حذف الصورة.')
-      } finally {
-        setBusyKey(null)
+        return
       }
-      return
-    }
 
-    if (deleteConfirm.kind === 'store_image') {
-      const { storeId, storeName, field, galleryIndex } = deleteConfirm
-      setBusyKey(`store-${storeId}`)
-      try {
+      if (deleteConfirm.kind === 'store_image') {
+        const { storeId, storeName, field, galleryIndex, url } = deleteConfirm
+        setBusyKey(`store-${storeId}`)
         const targetStore = stores.find((s) => s.id === storeId)
         if (field === 'logo') {
           await updateEstablishmentImagesFirestore(storeId, { logo: '' }, storeName)
+          setStores((prev) => prev.map((s) => (s.id === storeId ? { ...s, logo: '', logoUrl: '' } : s)))
         } else if (field === 'coverImage') {
           await updateEstablishmentImagesFirestore(storeId, { coverImage: '' }, storeName)
+          setStores((prev) => prev.map((s) => (s.id === storeId ? { ...s, coverImage: '' } : s)))
         } else if (field === 'gallery' && typeof galleryIndex === 'number') {
           const nextGallery = (targetStore?.gallery || []).filter((_, i) => i !== galleryIndex)
           await updateEstablishmentImagesFirestore(storeId, { gallery: nextGallery }, storeName)
+          setStores((prev) => prev.map((s) => (s.id === storeId ? { ...s, gallery: nextGallery } : s)))
         }
+        void safeDeleteStorageObjectIfUnused(url, { collection: 'establishments', docId: storeId })
         onAudit?.('حذف صورة متجر', `${storeName} (${field})`)
         showFeedback('success', `تم حذف الصورة من متجر «${storeName}» بنجاح.`)
         setDeleteConfirm(null)
-      } catch (err: any) {
-        showFeedback('error', err?.message || 'تعذر حذف صورة المتجر.')
-      } finally {
-        setBusyKey(null)
+        return
       }
-      return
-    }
 
-    if (deleteConfirm.kind === 'category_image') {
-      const { catId, catName, subIndex } = deleteConfirm
-      setBusyKey(`cat-${catId}`)
-      try {
+      if (deleteConfirm.kind === 'category_image') {
+        const { catId, catName, subIndex, url } = deleteConfirm
+        setBusyKey(`cat-${catId}`)
         const targetCat = categories.find((c) => c.id === catId)
         if (typeof subIndex === 'number' && targetCat?.subcategories) {
           const nextSubs = targetCat.subcategories.map((sub, i) =>
             i === subIndex ? { ...sub, imageUrl: '' } : sub,
           )
           await updateCategoryImageFirestore(catId, targetCat.imageUrl || '', catName, nextSubs)
+          setCategories((prev) => prev.map((c) => (c.id === catId ? { ...c, subcategories: nextSubs } : c)))
         } else {
           await updateCategoryImageFirestore(catId, '', catName, targetCat?.subcategories)
+          setCategories((prev) => prev.map((c) => (c.id === catId ? { ...c, imageUrl: '' } : c)))
         }
+        void safeDeleteStorageObjectIfUnused(url, { collection: 'categories', docId: catId })
         onAudit?.('حذف صورة قسم', catName)
         showFeedback('success', `تمت إزالة صورة قسم «${catName}».`)
         setDeleteConfirm(null)
-      } catch (err: any) {
-        showFeedback('error', err?.message || 'تعذر حذف صورة القسم.')
-      } finally {
-        setBusyKey(null)
+        return
       }
-      return
-    }
 
-    if (deleteConfirm.kind === 'product_image') {
-      const { productId, productName, imageIndex } = deleteConfirm
-      setBusyKey(`prod-${productId}`)
-      try {
+      if (deleteConfirm.kind === 'product_image') {
+        const { productId, productName, imageIndex, url } = deleteConfirm
+        setBusyKey(`prod-${productId}`)
         const targetProd = products.find((p) => p.id === productId)
         const nextImgs = (targetProd?.images || []).filter((_, i) => i !== imageIndex)
         await updateProductImagesFirestore(productId, nextImgs, productName)
+        setProducts((prev) => prev.map((p) => (p.id === productId ? { ...p, images: nextImgs } : p)))
+        void safeDeleteStorageObjectIfUnused(url, { collection: 'products', docId: productId })
         onAudit?.('حذف صورة منتج', productName)
         showFeedback('success', `تم حذف الصورة من منتج «${productName}».`)
         setDeleteConfirm(null)
-      } catch (err: any) {
-        showFeedback('error', err?.message || 'تعذر حذف صورة المنتج.')
-      } finally {
-        setBusyKey(null)
       }
+    } catch (err: any) {
+      showFeedback('error', err?.message || 'تعذر حذف الصورة.')
+    } finally {
+      inFlightRef.current = false
+      setBusyKey(null)
     }
   }
 
   const handleRestorePrevious = async (slot: AppImageSlotDef) => {
+    if (inFlightRef.current) return
     if (!authStatus.isAdmin) {
       showFeedback('error', authStatus.reason || 'غير مصرح بالاستعادة.')
       return
@@ -830,6 +906,7 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
       showFeedback('error', 'لا توجد صورة سابقة محفوظة لهذا الموضع.')
       return
     }
+    inFlightRef.current = true
     setBusyKey(slot.id)
     try {
       const currentImages = resolveSlotImages(registry, slot.id)
@@ -839,15 +916,18 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
     } catch (err: any) {
       showFeedback('error', err?.message || 'تعذرت استعادة الصورة السابقة.')
     } finally {
+      inFlightRef.current = false
       setBusyKey(null)
     }
   }
 
   const handleRestoreDefault = async (slot: AppImageSlotDef) => {
+    if (inFlightRef.current) return
     if (!authStatus.isAdmin) {
       showFeedback('error', authStatus.reason || 'غير مصرح.')
       return
     }
+    inFlightRef.current = true
     setBusyKey(slot.id)
     try {
       const currentImages = resolveSlotImages(registry, slot.id)
@@ -857,11 +937,12 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
     } catch (err: any) {
       showFeedback('error', err?.message || 'تعذرت استعادة الافتراضي.')
     } finally {
+      inFlightRef.current = false
       setBusyKey(null)
     }
   }
 
-  // Activity ordering, rename & visibility handlers
+  // Activity ordering, rename, delete & visibility handlers
   const handleMoveActivity = (index: number, dir: -1 | 1) => {
     const dest = index + dir
     if (dest < 0 || dest >= activitiesDraft.length) return
@@ -881,6 +962,14 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
     )
     setEditingActivityId(null)
     setEditingActivityName('')
+  }
+
+  const handleDeleteCustomActivity = (id: string, name: string) => {
+    if (!id.startsWith('custom_')) return
+    setActivitiesDraft((prev) =>
+      prev.filter((a) => a.id !== id).map((a, i) => ({ ...a, order: i + 1 })),
+    )
+    showFeedback('success', `تمت إزالة النشاط المخصص «${name}» من المسودة. اضغط «حفظ ونشر ترتيب وأسماء الأنشطة» للاعتماد.`)
   }
 
   const handleAddCustomActivity = (e: React.FormEvent) => {
@@ -903,10 +992,12 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
   }
 
   const handleSaveActivitiesConfig = async () => {
+    if (inFlightRef.current || savingActivities) return
     if (!authStatus.isAdmin) {
       showFeedback('error', authStatus.reason || 'غير مصرح بحفظ الأنشطة.')
       return
     }
+    inFlightRef.current = true
     setSavingActivities(true)
     try {
       await persistActivitiesConfig(activitiesDraft)
@@ -915,6 +1006,7 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
     } catch (err: any) {
       showFeedback('error', err?.message || 'تعذر حفظ إعدادات الأنشطة.')
     } finally {
+      inFlightRef.current = false
       setSavingActivities(false)
     }
   }
@@ -1274,6 +1366,11 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
                               <span className="text-[10px] font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded">
                                 ترتيب #{idx + 1}
                               </span>
+                              {img.active === false && (
+                                <span className="text-[10px] font-bold bg-rose-100 text-rose-800 px-1.5 py-0.5 rounded">
+                                  غير منشور
+                                </span>
+                              )}
                               <strong className="text-xs text-slate-900 truncate block">
                                 {img.label || slot.pageName}
                               </strong>
@@ -1307,6 +1404,29 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
                           >
                             <Upload className="w-3.5 h-3.5" /> تغيير الصورة
                           </button>
+
+                          {slot.allowMultiple && (
+                            <button
+                              type="button"
+                              disabled={!authStatus.isAdmin || isBusy}
+                              onClick={() => handleToggleSlideActive(slot, img.id)}
+                              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 border disabled:opacity-50 ${
+                                img.active !== false
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                              }`}
+                            >
+                              {img.active !== false ? (
+                                <>
+                                  <Eye className="w-3.5 h-3.5" /> منشور
+                                </>
+                              ) : (
+                                <>
+                                  <EyeOff className="w-3.5 h-3.5" /> إلغاء النشر
+                                </>
+                              )}
+                            </button>
+                          )}
 
                           {slot.id === 'home_carousel' && (
                             <button
@@ -1478,6 +1598,12 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
                             type="text"
                             value={editingActivityName}
                             onChange={(e) => setEditingActivityName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                handleCommitActivityName(act.id)
+                              }
+                            }}
                             className="text-xs px-2.5 py-1 rounded-lg border border-[#064b3d] outline-none font-bold"
                           />
                           <button
@@ -1540,6 +1666,16 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
                         {act.visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                         {act.visible ? 'ظاهر' : 'مخفي'}
                       </button>
+                      {act.id.startsWith('custom_') && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCustomActivity(act.id, act.name)}
+                          className="p-1.5 rounded-lg bg-[#fdeeed] text-rose-700 border border-rose-200 hover:bg-rose-100"
+                          title="حذف النشاط المخصص"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -2111,7 +2247,10 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
               ? editorState.initialLabel || editorState.slot.pageName
               : editorState.placementLabel
           }
-          onClose={() => setEditorState(null)}
+          uploadProgress={uploadProgress}
+          onClose={() => {
+            if (!inFlightRef.current) setEditorState(null)
+          }}
           onPublish={handlePublishEditedImage}
         />
       )}
@@ -2168,7 +2307,9 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
         <div
           className="fixed inset-0 z-[1000] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
           dir="rtl"
-          onClick={() => setDeleteConfirm(null)}
+          onClick={() => {
+            if (busyKey === null) setDeleteConfirm(null)
+          }}
         >
           <div
             className="w-full max-w-md bg-white rounded-3xl overflow-hidden shadow-2xl border border-rose-200"
@@ -2181,8 +2322,9 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
               </div>
               <button
                 type="button"
+                disabled={busyKey !== null}
                 onClick={() => setDeleteConfirm(null)}
-                className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center"
+                className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2192,7 +2334,7 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
                 هل أنت متأكد من حذف هذه الصورة؟
                 {deleteConfirm.kind === 'slot' && deleteConfirm.isDefaultOnly
                   ? ' سيتم الإبقاء على الصورة الافتراضية الأساسية لحماية الصفحة من الظهور بدون صورة.'
-                  : ' لن يظهر أي رابط مكسور للمستخدمين بعد الحذف.'}
+                  : ' سيتم حذف الملف من التخزين السحابي بأمان ولن يظهر أي رابط مكسور للمستخدمين.'}
               </p>
               <div className="h-32 rounded-xl overflow-hidden border border-slate-200 bg-slate-50">
                 <img
@@ -2210,14 +2352,15 @@ export default function AppImageManager({ onAudit, onNavigate }: AppImageManager
                   type="button"
                   onClick={handleConfirmDelete}
                   disabled={busyKey !== null}
-                  className="flex-1 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-extrabold hover:bg-rose-700"
+                  className="flex-1 py-2.5 rounded-xl bg-rose-600 text-white text-xs font-extrabold hover:bg-rose-700 disabled:opacity-50"
                 >
                   {busyKey !== null ? 'جارٍ الحذف...' : 'نعم، احذف الصورة'}
                 </button>
                 <button
                   type="button"
+                  disabled={busyKey !== null}
                   onClick={() => setDeleteConfirm(null)}
-                  className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50"
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 disabled:opacity-50"
                 >
                   إلغاء
                 </button>

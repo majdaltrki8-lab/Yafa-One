@@ -262,14 +262,14 @@
   .pointer-events-none {
     pointer-events: none;
   }
+  .collapse {
+    visibility: collapse;
+  }
   .invisible {
     visibility: hidden;
   }
   .visible {
     visibility: visible;
-  }
-  .visible\! {
-    visibility: visible !important;
   }
   .absolute {
     position: absolute;
@@ -454,6 +454,9 @@
   .h-1\.5 {
     height: calc(var(--spacing) * 1.5);
   }
+  .h-2 {
+    height: calc(var(--spacing) * 2);
+  }
   .h-2\.5 {
     height: calc(var(--spacing) * 2.5);
   }
@@ -513,6 +516,9 @@
   }
   .h-screen {
     height: 100vh;
+  }
+  .max-h-60 {
+    max-height: calc(var(--spacing) * 60);
   }
   .max-h-\[94vh\] {
     max-height: 94vh;
@@ -1166,6 +1172,12 @@
   .bg-emerald-200 {
     background-color: var(--color-emerald-200);
   }
+  .bg-emerald-200\/70 {
+    background-color: color-mix(in srgb, oklch(90.5% 0.093 164.15) 70%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-emerald-200) 70%, transparent);
+    }
+  }
   .bg-emerald-600 {
     background-color: var(--color-emerald-600);
   }
@@ -1370,9 +1382,6 @@
   }
   .py-4 {
     padding-block: calc(var(--spacing) * 4);
-  }
-  .py-6 {
-    padding-block: calc(var(--spacing) * 6);
   }
   .py-20 {
     padding-block: calc(var(--spacing) * 20);
@@ -1819,6 +1828,10 @@
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
+  .duration-200 {
+    --tw-duration: 200ms;
+    transition-duration: 200ms;
+  }
   .outline-none {
     --tw-outline-style: none;
     outline-style: none;
@@ -1842,9 +1855,6 @@
     }
     .hover\:border-amber-300:hover {
       border-color: var(--color-amber-300);
-    }
-    .hover\:border-emerald-300:hover {
-      border-color: var(--color-emerald-300);
     }
     .hover\:border-slate-300:hover {
       border-color: var(--color-slate-300);
@@ -5015,6 +5025,8 @@ textarea {
 }
 .modal {
   width: min(450px,100%);
+  max-height: calc(100dvh - 36px);
+  overflow-y: auto;
   background: white;
   border-radius: 20px;
   padding: 24px;
@@ -6277,7 +6289,11 @@ textarea {
   }
 }
 .owner-bottom {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+.owner-bottom button {
+  font-size: 9px;
+  padding: 2px 1px;
 }
 .owner-stats.owner-stats-3 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -7180,6 +7196,19 @@ textarea {
   border-radius: 50% 50% 0 0;
   background: linear-gradient(180deg, rgba(218, 174, 84, 0.88), #c7942c);
 }
+.store-card img, .product-card img, .list-card img, .activity-admin-grid article > img, .activity-admin-previews img, .media-grid img, .carousel-editor-preview img, .owner-image-grid img, .store-profile-media img, .fuel-card-banner img, .detail-hero img, article img, figure img {
+  border-radius: 16px !important;
+  overflow: hidden;
+  object-fit: cover;
+}
+.store-card, .product-card, .list-card, .media-grid article, .activity-admin-grid article, .owner-image-grid figure, .detail-card {
+  border-radius: 20px !important;
+  overflow: hidden;
+}
+.scenic-hero, .activity-cover-hero, .finance-hero, .detail-hero, .activity-cover-media, .store-profile-media, .fuel-card-banner {
+  border-radius: 24px !important;
+  overflow: hidden;
+}
 @property --tw-rotate-x {
   syntax: "*";
   inherits: false;
@@ -7453,6 +7482,10 @@ textarea {
   syntax: "*";
   inherits: false;
 }
+@property --tw-duration {
+  syntax: "*";
+  inherits: false;
+}
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -7524,6 +7557,7 @@ textarea {
       --tw-backdrop-opacity: initial;
       --tw-backdrop-saturate: initial;
       --tw-backdrop-sepia: initial;
+      --tw-duration: initial;
     }
   }
 }

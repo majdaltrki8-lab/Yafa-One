@@ -32,12 +32,16 @@ service cloud.firestore {
       );
     }
 
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
     function isStoreOwner(estId) {
-      return isSignedIn()
+      return isEmailVerified()
         && estId is string
         && exists(/databases/$(database)/documents/establishments/$(estId))
         && get(/databases/$(database)/documents/establishments/$(estId)).data.ownerId == request.auth.uid;
@@ -53,18 +57,34 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if isSignedIn() && (isOwner(userId) || isAdmin());
 
-      // User can create their own profile, but cannot self-assign role 'admin'
+      // User can create their own profile, cannot self-assign role 'admin', and never stores passwords
       allow create: if isOwner(userId)
         && incoming().uid == request.auth.uid
         && incoming().role in ['customer', 'owner']
         && incoming().status in ['active', 'pending']
+        && (incoming().role != 'owner' || incoming().status == 'pending' || isEmailVerified())
+        && !incoming().keys().hasAny(['password', 'passwordHash', 'passwordSalt'])
+        && (!incoming().keys().hasAny(['email']) || (incoming().email is string && incoming().email.size() <= 180))
+        && (!incoming().keys().hasAny(['emailVerified']) || (incoming().emailVerified is bool && (incoming().emailVerified == false || isEmailVerified())))
         && (!incoming().keys().hasAny(['name']) || (incoming().name is string && incoming().name.size() <= 120))
         && (!incoming().keys().hasAny(['phoneNumber']) || (incoming().phoneNumber is string && incoming().phoneNumber.size() <= 30));
 
-      // User can update their own profile fields, but cannot modify their role, status, or uid
+      // User can update own safe profile fields; owner activation & emailVerified=true require verified Firebase token
       allow update: if (isOwner(userId)
           && incoming().uid == existing().uid
-          && !incoming().diff(existing()).affectedKeys().hasAny(['role', 'status', 'uid']))
+          && !incoming().keys().hasAny(['password', 'passwordHash', 'passwordSalt'])
+          && !incoming().diff(existing()).affectedKeys().hasAny(['role', 'uid'])
+          && (
+            !incoming().diff(existing()).affectedKeys().hasAny(['status']) ||
+            (existing().role == 'owner' && isEmailVerified() && incoming().status == 'active')
+          )
+          && (
+            !incoming().diff(existing()).affectedKeys().hasAny(['emailVerified']) ||
+            (incoming().emailVerified is bool && (incoming().emailVerified == false || isEmailVerified()))
+          )
+          && (!incoming().keys().hasAny(['email']) || (incoming().email is string && incoming().email.size() <= 180))
+          && (!incoming().keys().hasAny(['name']) || (incoming().name is string && incoming().name.size() <= 120))
+          && (!incoming().keys().hasAny(['phoneNumber']) || (incoming().phoneNumber is string && incoming().phoneNumber.size() <= 30)))
         || isAdmin();
 
       allow delete: if isAdmin();
@@ -77,21 +97,22 @@ service cloud.firestore {
         || (isSignedIn() && existing().ownerId == request.auth.uid)
         || isAdmin();
 
-      // Store owners can register their establishment; initially approved must be false (pending admin review)
-      allow create: if isSignedIn()
-        && isValidId(establishmentId)
-        && incoming().ownerId == request.auth.uid
-        && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 160
-        && (incoming().approved == false || isAdmin());
+      // Store owners must have verified email before creating/managing their establishment
+      allow create: if (isEmailVerified()
+          && isValidId(establishmentId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 160
+          && incoming().approved == false)
+        || isAdmin();
 
-      // Store owner can only update their own store; cannot change approved status or ownerId
-      allow update: if (isSignedIn()
+      // Verified store owner can only update their own store; cannot change approved status or ownerId
+      allow update: if (isEmailVerified()
           && existing().ownerId == request.auth.uid
           && incoming().ownerId == existing().ownerId
           && !incoming().diff(existing()).affectedKeys().hasAny(['approved', 'ownerId']))
         || isAdmin();
 
-      allow delete: if (isSignedIn() && existing().ownerId == request.auth.uid) || isAdmin();
+      allow delete: if (isEmailVerified() && existing().ownerId == request.auth.uid) || isAdmin();
     }
 
     // --- Products Collection ---
@@ -101,26 +122,27 @@ service cloud.firestore {
         || (isSignedIn() && (existing().ownerId == request.auth.uid || isStoreOwner(existing().establishmentId)))
         || isAdmin();
 
-      // Only the owner of the establishment can add products (starts pending admin review unless admin)
-      allow create: if isSignedIn()
-        && isValidId(productId)
-        && incoming().establishmentId is string
-        && incoming().price is number && incoming().price >= 0
-        && (
-          (isStoreOwner(incoming().establishmentId)
-            && incoming().ownerId == request.auth.uid
-            && incoming().approved == false)
-          || isAdmin()
-        );
+      // Only verified owners of the establishment (or admin) can add products
+      allow create: if (isEmailVerified()
+          && isValidId(productId)
+          && incoming().establishmentId is string
+          && incoming().price is number && incoming().price >= 0
+          && isStoreOwner(incoming().establishmentId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().approved == false)
+        || (isAdmin()
+          && isValidId(productId)
+          && incoming().establishmentId is string
+          && incoming().price is number && incoming().price >= 0);
 
-      // Owners can update their products but cannot alter approved, ownerId, or establishmentId
-      allow update: if (isSignedIn()
+      // Verified owners can update their products but cannot alter approved, ownerId, or establishmentId
+      allow update: if (isEmailVerified()
           && (existing().ownerId == request.auth.uid || isStoreOwner(existing().establishmentId))
           && !incoming().diff(existing()).affectedKeys().hasAny(['approved', 'ownerId', 'establishmentId'])
           && incoming().price is number && incoming().price >= 0)
         || isAdmin();
 
-      allow delete: if (isSignedIn()
+      allow delete: if (isEmailVerified()
           && (existing().ownerId == request.auth.uid || isStoreOwner(existing().establishmentId)))
         || isAdmin();
     }
@@ -141,7 +163,7 @@ service cloud.firestore {
         && incoming().total is number && incoming().total >= 0
         && incoming().status in ['pending', 'قيد الانتظار'];
 
-      // Customer can only cancel their own order; store owner can update order fulfillment status
+      // Customer can only cancel their own order; verified store owner can update order fulfillment status
       allow update: if isSignedIn() && (
         (existing().customerId == request.auth.uid
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
@@ -193,18 +215,18 @@ service cloud.firestore {
     match /chats/{chatId} {
       allow read: if isSignedIn() && (
         existing().visitorId == request.auth.uid ||
-        existing().ownerId == request.auth.uid ||
+        (isEmailVerified() && existing().ownerId == request.auth.uid) ||
         isStoreOwner(existing().establishmentId) ||
         isAdmin()
       );
       allow create: if isSignedIn() && isValidId(chatId) && (
         incoming().visitorId == request.auth.uid ||
-        incoming().ownerId == request.auth.uid ||
+        (isEmailVerified() && incoming().ownerId == request.auth.uid) ||
         isStoreOwner(incoming().establishmentId)
       );
       allow update: if isSignedIn() && (
         existing().visitorId == request.auth.uid ||
-        existing().ownerId == request.auth.uid ||
+        (isEmailVerified() && existing().ownerId == request.auth.uid) ||
         isStoreOwner(existing().establishmentId) ||
         isAdmin()
       );

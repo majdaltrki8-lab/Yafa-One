@@ -6,8 +6,13 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "description": "معرف المستخدم الموحد في Firebase Auth" },
-        "phoneNumber": { "type": "string", "maxLength": 30, "description": "رقم الهاتف الدولي للمستخدم" },
+        "email": { "type": "string", "maxLength": 180, "description": "البريد الإلكتروني المعتمد للحساب" },
+        "emailVerified": { "type": "boolean", "description": "حالة تأكيد البريد الإلكتروني عبر Firebase" },
+        "pendingEmail": { "type": "string", "maxLength": 180, "description": "بريد إلكتروني بانتظار التفعيل عند ربط حساب قديم" },
+        "phoneNumber": { "type": "string", "maxLength": 30, "description": "رقم الهاتف التجاري الدولي (+967)" },
         "name": { "type": "string", "maxLength": 120, "description": "الاسم الكامل للمستخدم" },
+        "establishmentId": { "type": "string", "description": "معرف المنشأة المرتبطة بالحساب إن وجدت" },
+        "establishmentName": { "type": "string", "description": "اسم المنشأة المبدئي" },
         "role": { "type": "string", "enum": ["customer", "owner", "admin"], "description": "دور المستخدم في المنصة" },
         "status": { "type": "string", "enum": ["active", "suspended", "pending"], "description": "حالة الحساب" },
         "createdAt": { "type": "string", "description": "تاريخ إنشاء الحساب" }
@@ -21,10 +26,11 @@
       "properties": {
         "id": { "type": "string", "description": "معرف المنشأة الفريد" },
         "ownerId": { "type": "string", "description": "معرف صاحب المنشأة (UID)" },
+        "email": { "type": "string", "maxLength": 180, "description": "البريد الإلكتروني لصاحب المنشأة" },
         "name": { "type": "string", "minLength": 2, "maxLength": 160, "description": "اسم المتجر أو المنشأة" },
         "district": { "type": "string", "description": "المديرية في يافع" },
         "category": { "type": "string", "description": "النشاط التجاري" },
-        "phone": { "type": "string", "description": "رقم هاتف المنشأة" },
+        "phone": { "type": "string", "description": "رقم هاتف المنشأة التجاري (+967)" },
         "approved": { "type": "boolean", "description": "هل تم اعتماد المنشأة من إدارة المنصة" },
         "active": { "type": "boolean", "description": "هل المنشأة نشطة وتستقبل الطلبات" },
         "createdAt": { "type": "string", "description": "تاريخ التسجيل" }

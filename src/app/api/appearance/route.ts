@@ -1,36 +1,26 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import path from 'path'
 import fs from 'fs'
-import crypto from 'crypto'
 import config from '@payload-config'
 import { getPayload } from 'payload'
 import { defaultAppearance, type AppAppearance } from '@/lib/appearance'
-import firebaseConfig from '../../../../firebase-applet-config.json'
-
-const AUTHORIZED_ADMIN_EMAILS = new Set(['majdaltrki8@gmail.com'])
+import {
+  checkRateLimit,
+  createRateLimitResponse,
+  getClientIpFromRequest,
+  isSafeAssetUrl,
+  isValidHexColor,
+  recordSecurityAuditEvent,
+  safeServerError,
+  sanitizePlainString,
+  stripDangerousKeys,
+  verifyAdminRequest,
+  verifyRequestOriginAndCsrf,
+} from '@/lib/security-server'
 
 const DATA_DIR = path.join(process.cwd(), 'data')
 const APPEARANCE_FILE = path.join(DATA_DIR, 'appearance.json')
 
-// Cryptographic server admin key
-function getServerSecret(): string {
-  const envSecret = process.env.SESSION_SECRET || process.env.PAYLOAD_SECRET
-  if (envSecret && envSecret.length >= 16) return envSecret
-  const g = globalThis as typeof globalThis & { __yafaAppearanceSecret?: string }
-  if (!g.__yafaAppearanceSecret) {
-    g.__yafaAppearanceSecret = crypto.randomBytes(32).toString('hex')
-  }
-  return g.__yafaAppearanceSecret
-}
-
-function getDerivedAdminKey(): string {
-  return crypto
-    .createHmac('sha256', getServerSecret())
-    .update('yafa-one-admin-appearance-v1')
-    .digest('hex')
-}
-
-// Load persistent appearance from database file on disk, or fallback to default
 function loadPersistedAppearance(): AppAppearance {
   try {
     if (fs.existsSync(APPEARANCE_FILE)) {
@@ -47,8 +37,8 @@ function loadPersistedAppearance(): AppAppearance {
         }
       }
     }
-  } catch (err) {
-    console.warn('[Appearance] Could not read persisted appearance file, using defaults:', err)
+  } catch {
+    // fallback cleanly to default appearance
   }
   return {
     ...defaultAppearance,
@@ -56,128 +46,28 @@ function loadPersistedAppearance(): AppAppearance {
   }
 }
 
-// Persist appearance to database file on disk
 function savePersistedAppearance(data: AppAppearance): void {
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true })
     }
     const tempPath = `${APPEARANCE_FILE}.tmp`
-    fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf-8')
+    fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 })
     fs.renameSync(tempPath, APPEARANCE_FILE)
-  } catch (err) {
-    console.error('[Appearance] Failed to write appearance to disk:', err)
+  } catch {
     throw new Error('فشل حفظ إعدادات المظهر في قاعدة البيانات المحلية')
   }
 }
 
-// In-memory cache for fast reads
 let serverAppearance: AppAppearance = loadPersistedAppearance()
 
-function verifyTimingSafeKey(providedKey: string): boolean {
-  if (!providedKey || typeof providedKey !== 'string') return false
-  const clean = providedKey.trim()
-
-  const validKeys = [
-    process.env.ADMIN_API_KEY,
-    process.env.ADMIN_SECRET_KEY,
-    getDerivedAdminKey(),
-  ].filter(Boolean) as string[]
-
-  for (const validKey of validKeys) {
-    if (clean.length === validKey.length) {
-      const a = Buffer.from(clean)
-      const b = Buffer.from(validKey)
-      if (crypto.timingSafeEqual(a, b)) {
-        return true
-      }
-    }
-  }
-  return false
-}
-
-import { verifySessionToken } from '@/lib/session'
-
-async function verifyFirebaseAdminIdToken(idToken: string): Promise<boolean> {
-  if (!idToken || idToken.split('.').length !== 3) return false
-  try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      },
-    )
-    if (!res.ok) return false
-    const data = await res.json()
-    const user = data?.users?.[0]
-    if (!user?.localId) return false
-    const email = String(user.email || '').toLowerCase()
-    let hasCustomClaimAdmin = false
-    if (typeof user.customAttributes === 'string' && user.customAttributes.trim()) {
-      try {
-        const parsed = JSON.parse(user.customAttributes)
-        hasCustomClaimAdmin = parsed?.admin === true
-      } catch {}
-    }
-    return hasCustomClaimAdmin || AUTHORIZED_ADMIN_EMAILS.has(email)
-  } catch {
-    return false
-  }
-}
-
-async function verifyAdminAuth(req: NextRequest, bodyKey?: string): Promise<{ authorized: boolean; reason?: string }> {
-  // 1. Check custom admin header
-  const customKey = req.headers.get('x-admin-key') || req.headers.get('x-admin-token')
-  if (customKey && verifyTimingSafeKey(customKey)) {
-    return { authorized: true }
+export async function GET(req: NextRequest) {
+  const ip = getClientIpFromRequest(req)
+  const limit = checkRateLimit('appearance-get', ip, 120, 60_000)
+  if (!limit.allowed) {
+    return createRateLimitResponse(limit.retryAfterSeconds)
   }
 
-  // 2. Check Authorization Bearer header (admin key OR Firebase Admin ID token)
-  const authHeader = req.headers.get('authorization')
-  if (authHeader) {
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim()
-    if (verifyTimingSafeKey(token) || (await verifyFirebaseAdminIdToken(token))) {
-      return { authorized: true }
-    }
-  }
-
-  const fbHeaderToken = req.headers.get('x-firebase-id-token')
-  if (fbHeaderToken && (await verifyFirebaseAdminIdToken(fbHeaderToken.trim()))) {
-    return { authorized: true }
-  }
-
-  // 3. Check admin key in payload body
-  if (bodyKey && typeof bodyKey === 'string' && verifyTimingSafeKey(bodyKey)) {
-    return { authorized: true }
-  }
-
-  // 4. Check signed HTTP-only admin session cookie
-  const session = await verifySessionToken(req.cookies.get('yafa-session')?.value)
-  if (session?.role === 'admin') {
-    return { authorized: true }
-  }
-
-  // 5. Check Payload CMS authenticated admin session (payload-token cookie)
-  try {
-    const payload = await getPayload({ config })
-    const { user } = await payload.auth({ headers: req.headers })
-    if (user && user.collection === 'admins') {
-      return { authorized: true }
-    }
-  } catch {
-    // Non-fatal
-  }
-
-  return {
-    authorized: false,
-    reason: 'غير مصرح: يتطلب حفظ وتعديل المظهر صلاحيات الإدارة العليا (Super Admin) أو مفتاح إداري معتمد.',
-  }
-}
-
-export async function GET() {
-  // Always ensure in-memory cache reflects disk state
   if (!serverAppearance || !serverAppearance.colors) {
     serverAppearance = loadPersistedAppearance()
   }
@@ -189,15 +79,53 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const ip = getClientIpFromRequest(req)
+  const csrf = verifyRequestOriginAndCsrf(req)
+  if (!csrf.ok) {
+    recordSecurityAuditEvent({
+      eventType: 'CSRF_ORIGIN_BLOCKED',
+      severity: 'critical',
+      path: '/api/appearance',
+      method: 'POST',
+      ip,
+      status: 403,
+      detail: csrf.reason || 'رفض طلب تعديل المظهر لمخالفة سياسة المصدر',
+    })
+    return NextResponse.json({ success: false, error: csrf.reason || 'طلب مرفوض أمنياً' }, { status: 403 })
+  }
+
+  const limit = checkRateLimit('appearance-post', ip, 15, 60_000)
+  if (!limit.allowed) {
+    recordSecurityAuditEvent({
+      eventType: 'RATE_LIMIT_BLOCKED',
+      severity: 'warning',
+      path: '/api/appearance',
+      method: 'POST',
+      ip,
+      status: 429,
+      detail: 'تجاوز حد طلبات تعديل المظهر',
+    })
+    return createRateLimitResponse(limit.retryAfterSeconds)
+  }
+
   try {
-    const body = await req.json()
+    const rawBody = await req.json()
+    const body = stripDangerousKeys(rawBody) as Record<string, any>
     if (!body || typeof body !== 'object') {
       return NextResponse.json({ success: false, error: 'بيانات غير صالحة' }, { status: 400 })
     }
 
-    // Server-side admin authorization verification
-    const authResult = await verifyAdminAuth(req, body.adminKey)
+    const authResult = await verifyAdminRequest(req, body.adminKey)
     if (!authResult.authorized) {
+      recordSecurityAuditEvent({
+        eventType: 'UNAUTHORIZED_ACCESS',
+        severity: 'warning',
+        path: '/api/appearance',
+        method: 'POST',
+        ip,
+        status: 401,
+        detail: 'محاولة غير مصرح بها لتعديل إعدادات المظهر العام',
+      })
       return NextResponse.json(
         {
           success: false,
@@ -210,7 +138,6 @@ export async function POST(req: NextRequest) {
 
     const current = serverAppearance || loadPersistedAppearance()
 
-    // Handle reset action
     if (body.reset) {
       const resetAppearance: AppAppearance = {
         ...defaultAppearance,
@@ -219,6 +146,16 @@ export async function POST(req: NextRequest) {
       }
       savePersistedAppearance(resetAppearance)
       serverAppearance = resetAppearance
+      recordSecurityAuditEvent({
+        eventType: 'ADMIN_ACTION',
+        severity: 'info',
+        path: '/api/appearance',
+        method: 'POST',
+        ip,
+        actor: authResult.actor || 'admin',
+        status: 200,
+        detail: `استعادة المظهر الافتراضي (الإصدار ${resetAppearance.version})`,
+      })
 
       return NextResponse.json({
         success: true,
@@ -227,30 +164,89 @@ export async function POST(req: NextRequest) {
       })
     }
 
+    const nextColors = { ...current.colors }
+    if (body.colors && typeof body.colors === 'object') {
+      for (const colorKey of Object.keys(defaultAppearance.colors) as Array<keyof AppAppearance['colors']>) {
+        if (body.colors[colorKey] !== undefined) {
+          if (!isValidHexColor(body.colors[colorKey])) {
+            return NextResponse.json({ success: false, error: 'قيمة اللون غير صالحة' }, { status: 400 })
+          }
+          nextColors[colorKey] = String(body.colors[colorKey]).trim()
+        }
+      }
+    }
+
+    const nextBrand = { ...current.brand }
+    if (body.brand && typeof body.brand === 'object') {
+      if (body.brand.logoText !== undefined) nextBrand.logoText = sanitizePlainString(body.brand.logoText, 80)
+      if (body.brand.slogan !== undefined) nextBrand.slogan = sanitizePlainString(body.brand.slogan, 140)
+      if (body.brand.heroTitle !== undefined) nextBrand.heroTitle = sanitizePlainString(body.brand.heroTitle, 140)
+      if (body.brand.heroSubtitle !== undefined) nextBrand.heroSubtitle = sanitizePlainString(body.brand.heroSubtitle, 240)
+      if (body.brand.heroImage !== undefined) {
+        if (!isSafeAssetUrl(body.brand.heroImage)) {
+          return NextResponse.json({ success: false, error: 'رابط صورة الواجهة غير آمن' }, { status: 400 })
+        }
+        nextBrand.heroImage = String(body.brand.heroImage).trim()
+      }
+      if (body.brand.logoUrl !== undefined) {
+        if (!isSafeAssetUrl(body.brand.logoUrl)) {
+          return NextResponse.json({ success: false, error: 'رابط الشعار غير آمن' }, { status: 400 })
+        }
+        nextBrand.logoUrl = String(body.brand.logoUrl).trim()
+      }
+    }
+
+    const nextAnnouncement = { ...current.announcement }
+    if (body.announcement && typeof body.announcement === 'object') {
+      if (body.announcement.enabled !== undefined) nextAnnouncement.enabled = Boolean(body.announcement.enabled)
+      if (body.announcement.text !== undefined) nextAnnouncement.text = sanitizePlainString(body.announcement.text, 240)
+      if (body.announcement.bgColor !== undefined) {
+        if (!isValidHexColor(body.announcement.bgColor)) {
+          return NextResponse.json({ success: false, error: 'لون خلفية الإعلان غير صالح' }, { status: 400 })
+        }
+        nextAnnouncement.bgColor = String(body.announcement.bgColor).trim()
+      }
+      if (body.announcement.textColor !== undefined) {
+        if (!isValidHexColor(body.announcement.textColor)) {
+          return NextResponse.json({ success: false, error: 'لون نص الإعلان غير صالح' }, { status: 400 })
+        }
+        nextAnnouncement.textColor = String(body.announcement.textColor).trim()
+      }
+    }
+
+    const nextSections = Array.isArray(body.sections)
+      ? body.sections.slice(0, 30).map((sec: any, idx: number) => ({
+          id: sanitizePlainString(sec?.id || `sec-${idx + 1}`, 60),
+          label: sanitizePlainString(sec?.label || 'قسم', 120),
+          visible: sec?.visible !== false,
+          order: Number.isFinite(Number(sec?.order)) ? Number(sec.order) : idx + 1,
+        }))
+      : current.sections
+
     const newAppearance: AppAppearance = {
       ...current,
       version: (current.version || 1) + 1,
       updatedAt: new Date().toISOString(),
-      colors: {
-        ...current.colors,
-        ...(body.colors || {}),
-      },
-      brand: {
-        ...current.brand,
-        ...(body.brand || {}),
-      },
-      announcement: {
-        ...current.announcement,
-        ...(body.announcement || {}),
-      },
-      sections: Array.isArray(body.sections) ? body.sections : current.sections,
+      colors: nextColors,
+      brand: nextBrand,
+      announcement: nextAnnouncement,
+      sections: nextSections,
     }
 
-    // Persist to database file on disk
     savePersistedAppearance(newAppearance)
     serverAppearance = newAppearance
 
-    // Record audit log entry in Payload CMS if available
+    recordSecurityAuditEvent({
+      eventType: 'ADMIN_ACTION',
+      severity: 'info',
+      path: '/api/appearance',
+      method: 'POST',
+      ip,
+      actor: authResult.actor || 'admin',
+      status: 200,
+      detail: `تحديث إعدادات المظهر (الإصدار ${newAppearance.version})`,
+    })
+
     try {
       const payload = await getPayload({ config })
       await payload.create({
@@ -267,16 +263,14 @@ export async function POST(req: NextRequest) {
       // Non-fatal
     }
 
-    // Firestore settings/appearance write is executed by the authenticated Admin client session.
-
     return NextResponse.json({
       success: true,
       message: 'تم حفظ وتطبيق المظهر الجديد بنجاح في قاعدة البيانات',
       appearance: newAppearance,
     })
-  } catch (error: any) {
+  } catch (error) {
     return NextResponse.json(
-      { success: false, error: error.message || 'حدث خطأ أثناء حفظ المظهر' },
+      { success: false, error: safeServerError(error, 'حدث خطأ أثناء حفظ المظهر') },
       { status: 500 },
     )
   }

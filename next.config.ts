@@ -46,8 +46,21 @@ const nextConfig: NextConfig = {
   },
   // Next blocks its dev resources unless the preview origin is listed here.
   allowedDevOrigins: previewOrigins,
-  // Prerender source maps add ~100 MB per static build worker
+  // Disable browser & prerender source maps in production builds
+  productionBrowserSourceMaps: false,
   enablePrerenderSourceMaps: false,
+  async headers() {
+    return [
+      {
+        source: '/(.*)',
+        headers: [
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(self)' },
+        ],
+      },
+    ]
+  },
   experimental: {
     // Caps static build workers to lower next build peak memory
     cpus: 1,

@@ -1,62 +1,68 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import config from '@payload-config'
 import { getPayload } from 'payload'
-import firebaseConfig from '../../../../firebase-applet-config.json'
 import { signSessionToken, verifySessionToken, type SessionRole } from '@/lib/session'
+import { findPhoneUserByFirebase } from '@/lib/phone-auth-server'
+import {
+  applyAuthCorsHeaders,
+  clearAuthSessionCookies,
+  createCorsPreflightResponse,
+  setAuthSessionCookies,
+} from '@/lib/auth-cors'
+import {
+  AUTHORIZED_ADMIN_EMAILS,
+  checkRateLimit,
+  createRateLimitResponse,
+  getClientIpFromRequest,
+  recordSecurityAuditEvent,
+  safeServerError,
+  sanitizePlainString,
+  stripDangerousKeys,
+  verifyFirebaseIdTokenStrict,
+  verifyRequestOriginAndCsrf,
+} from '@/lib/security-server'
 
-const AUTHORIZED_ADMIN_EMAILS = new Set([
-  'majdaltrki8@gmail.com',
-])
-
-async function verifyFirebaseIdToken(
-  idToken: string,
-): Promise<{ uid: string; email: string; emailVerified: boolean; customClaims: Record<string, any> } | null> {
-  try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      },
-    )
-    if (!res.ok) return null
-    const data = await res.json()
-    const user = data?.users?.[0]
-    if (!user?.localId || !user?.email) return null
-    let customClaims: Record<string, any> = {}
-    if (typeof user.customAttributes === 'string' && user.customAttributes.trim()) {
-      try {
-        const parsed = JSON.parse(user.customAttributes)
-        if (parsed && typeof parsed === 'object') customClaims = parsed
-      } catch {
-        customClaims = {}
-      }
-    }
-    return {
-      uid: String(user.localId),
-      email: String(user.email).toLowerCase(),
-      emailVerified: Boolean(user.emailVerified),
-      customClaims,
-    }
-  } catch {
-    return null
-  }
+export async function OPTIONS(req: NextRequest) {
+  return createCorsPreflightResponse(req)
 }
 
 export async function GET(req: NextRequest) {
+  const ip = getClientIpFromRequest(req)
+  const limit = checkRateLimit('session-get', ip, 120, 60_000)
+  if (!limit.allowed) {
+    return applyAuthCorsHeaders(req, createRateLimitResponse(limit.retryAfterSeconds))
+  }
+
   const token = req.cookies.get('yafa-session')?.value
   const session = await verifySessionToken(token)
   if (session) {
-    return NextResponse.json({
-      authenticated: true,
-      role: session.role,
-      email: session.email,
-      uid: session.uid || null,
-      phone: session.phone || null,
-      name: session.name || null,
-      authMethod: session.authMethod || null,
-    })
+    if ((session.role === 'owner' || session.role === 'admin') && session.emailVerified !== true) {
+      const response = NextResponse.json({
+        authenticated: false,
+        role: null,
+        email: session.email,
+        emailVerified: false,
+        uid: session.uid || null,
+        phone: null,
+        name: null,
+      })
+      clearAuthSessionCookies(req, response)
+      return applyAuthCorsHeaders(req, response)
+    }
+
+    return applyAuthCorsHeaders(
+      req,
+      NextResponse.json({
+        authenticated: true,
+        role: session.role,
+        email: session.email,
+        emailVerified: Boolean(session.emailVerified),
+        uid: session.uid || null,
+        phone: session.phone || null,
+        name: session.name || null,
+        authMethod: session.authMethod || null,
+      }),
+    )
   }
 
   try {
@@ -64,50 +70,109 @@ export async function GET(req: NextRequest) {
       const payload = await getPayload({ config })
       const { user } = await payload.auth({ headers: req.headers })
       if (user && user.collection === 'admins') {
-        return NextResponse.json({
-          authenticated: true,
-          role: 'admin',
-          email: String(user.email || 'majdaltrki8@gmail.com'),
-          uid: String(user.id || ''),
-          phone: null,
-          name: 'المدير العام',
-          authMethod: 'payload',
-        })
+        return applyAuthCorsHeaders(
+          req,
+          NextResponse.json({
+            authenticated: true,
+            role: 'admin',
+            email: String(user.email || 'majdaltrki8@gmail.com'),
+            emailVerified: true,
+            uid: String(user.id || ''),
+            phone: null,
+            name: 'المدير العام',
+            authMethod: 'payload',
+          }),
+        )
       }
     }
   } catch {
     // ignore fallback failure
   }
 
-  return NextResponse.json({ authenticated: false, role: null, email: null, phone: null, name: null })
+  return applyAuthCorsHeaders(
+    req,
+    NextResponse.json({ authenticated: false, role: null, email: null, phone: null, name: null }),
+  )
 }
 
 export async function POST(req: NextRequest) {
+  const ip = getClientIpFromRequest(req)
+  const csrf = verifyRequestOriginAndCsrf(req)
+  if (!csrf.ok) {
+    recordSecurityAuditEvent({
+      eventType: 'CSRF_ORIGIN_BLOCKED',
+      severity: 'critical',
+      path: '/api/session',
+      method: 'POST',
+      ip,
+      status: 403,
+      detail: csrf.reason || 'طلب غير مصرح من مصدر خارجي',
+    })
+    return applyAuthCorsHeaders(
+      req,
+      NextResponse.json({ success: false, error: csrf.reason || 'طلب مرفوض أمنياً' }, { status: 403 }),
+    )
+  }
+
+  const limit = checkRateLimit('session-post', ip, 20, 60_000)
+  if (!limit.allowed) {
+    recordSecurityAuditEvent({
+      eventType: 'RATE_LIMIT_BLOCKED',
+      severity: 'warning',
+      path: '/api/session',
+      method: 'POST',
+      ip,
+      status: 429,
+      detail: 'تجاوز حد محاولات إنشاء الجلسة',
+    })
+    return applyAuthCorsHeaders(req, createRateLimitResponse(limit.retryAfterSeconds))
+  }
+
   try {
-    const body = await req.json()
+    const rawBody = await req.json()
+    const body = stripDangerousKeys(rawBody) as Record<string, any>
     const role = body?.role as SessionRole
-    const rawEmail = String(body?.email || '').trim().toLowerCase()
-    const password = String(body?.password || '')
-    const firebaseIdToken = typeof body?.firebaseIdToken === 'string' ? body.firebaseIdToken : ''
+    const rawEmail = sanitizePlainString(body?.email, 180).toLowerCase()
+    const password = typeof body?.password === 'string' ? body.password.slice(0, 200) : ''
+    const firebaseIdToken = typeof body?.firebaseIdToken === 'string' ? body.firebaseIdToken.trim() : ''
 
     if (!['visitor', 'owner', 'admin'].includes(role)) {
-      return NextResponse.json({ success: false, error: 'نوع الحساب غير صالح' }, { status: 400 })
+      return applyAuthCorsHeaders(
+        req,
+        NextResponse.json({ success: false, error: 'نوع الحساب غير صالح' }, { status: 400 }),
+      )
     }
 
     let verifiedEmail = rawEmail
     let verifiedUid: string | undefined
-    let verifiedFbEmail = false
+    let verifiedPhone: string | undefined
+    let verifiedName: string | undefined
+    let verifiedEmailFlag = false
     let fbCustomClaims: Record<string, any> = {}
-    let authMethod: 'firebase' | 'payload' = 'firebase'
+    let authMethod: 'firebase' | 'payload' | 'phone' = 'firebase'
 
     if (firebaseIdToken) {
-      const fbUser = await verifyFirebaseIdToken(firebaseIdToken)
+      const fbUser = await verifyFirebaseIdTokenStrict(firebaseIdToken)
       if (!fbUser) {
-        return NextResponse.json({ success: false, error: 'تعذر التحقق من جلسة Firebase Auth' }, { status: 401 })
+        recordSecurityAuditEvent({
+          eventType: 'UNAUTHORIZED_ACCESS',
+          severity: 'warning',
+          path: '/api/session',
+          method: 'POST',
+          ip,
+          actor: rawEmail || 'anonymous',
+          status: 401,
+          detail: 'فشل التحقق من رمز Firebase ID Token',
+        })
+        return applyAuthCorsHeaders(
+          req,
+          NextResponse.json({ success: false, error: 'تعذر التحقق من جلسة Firebase Auth' }, { status: 401 }),
+        )
       }
       verifiedEmail = fbUser.email
       verifiedUid = fbUser.uid
-      verifiedFbEmail = fbUser.emailVerified
+      verifiedEmailFlag = fbUser.emailVerified
+      if (fbUser.displayName) verifiedName = sanitizePlainString(fbUser.displayName, 120)
       fbCustomClaims = fbUser.customClaims
     }
 
@@ -129,28 +194,127 @@ export async function POST(req: NextRequest) {
       const hasCustomClaimAdmin = Boolean(verifiedUid) && fbCustomClaims.admin === true
       const hasVerifiedFirebaseAdmin =
         Boolean(verifiedUid) &&
-        (hasCustomClaimAdmin || AUTHORIZED_ADMIN_EMAILS.has(verifiedEmail))
+        (hasCustomClaimAdmin || (verifiedEmailFlag === true && AUTHORIZED_ADMIN_EMAILS.has(verifiedEmail)))
+
       if (!hasVerifiedFirebaseAdmin && !payloadAdminOk) {
-        return NextResponse.json(
-          { success: false, error: 'غير مصرح: يتطلب الدخول الموثق عبر Firebase بحساب المدير المعتمد أو بيانات مدير Payload الصحيحة' },
-          { status: 403 },
+        recordSecurityAuditEvent({
+          eventType: 'ADMIN_AUTH_FAILED',
+          severity: 'critical',
+          path: '/api/session',
+          method: 'POST',
+          ip,
+          actor: verifiedEmail || rawEmail || 'anonymous',
+          status: 403,
+          detail: 'رفض محاولة دخول إداري غير موثقة أو ببريد غير مؤكد',
+        })
+        return applyAuthCorsHeaders(
+          req,
+          NextResponse.json(
+            {
+              success: false,
+              error: 'غير مصرح: يتطلب الدخول الموثق عبر Firebase ببريد إداري مؤكد أو بيانات مدير Payload الصحيحة',
+            },
+            { status: 403 },
+          ),
         )
       }
       authMethod = hasVerifiedFirebaseAdmin ? 'firebase' : 'payload'
-    } else {
-      // Visitor & Owner sessions require a valid Firebase ID token OR must be issued via phone-login / phone-register
-      if (!verifiedUid) {
-        return NextResponse.json(
-          { success: false, error: 'يرجى تسجيل الدخول برقم الجوال وكلمة المرور أو عبر جلسة موثقة.' },
-          { status: 401 },
+      verifiedEmailFlag = true
+      recordSecurityAuditEvent({
+        eventType: 'AUTH_SUCCESS',
+        severity: 'info',
+        path: '/api/session',
+        method: 'POST',
+        ip,
+        actor: verifiedEmail || 'admin',
+        status: 200,
+        detail: `تسجيل جلسة مدير عام موثقة (${authMethod})`,
+      })
+    } else if (role === 'owner') {
+      if (!verifiedUid || !verifiedEmail) {
+        return applyAuthCorsHeaders(
+          req,
+          NextResponse.json(
+            { success: false, error: 'يرجى تسجيل الدخول بالبريد الإلكتروني وكلمة المرور عبر Firebase.' },
+            { status: 401 },
+          ),
         )
       }
+      if (verifiedEmail.endsWith('@phone.yafaone.app')) {
+        return applyAuthCorsHeaders(
+          req,
+          NextResponse.json(
+            {
+              success: false,
+              code: 'EMAIL_LINK_REQUIRED',
+              error: 'هذا الحساب مسجل بنظام رقم الجوال القديم. يرجى ربطه ببريد إلكتروني حقيقي وتأكيده قبل الدخول.',
+            },
+            { status: 403 },
+          ),
+        )
+      }
+      if (!verifiedEmailFlag) {
+        recordSecurityAuditEvent({
+          eventType: 'UNAUTHORIZED_ACCESS',
+          severity: 'warning',
+          path: '/api/session',
+          method: 'POST',
+          ip,
+          actor: verifiedEmail,
+          status: 403,
+          detail: 'محاولة تفعيل جلسة مالك ببريد إلكتروني غير مؤكد',
+        })
+        return applyAuthCorsHeaders(
+          req,
+          NextResponse.json(
+            {
+              success: false,
+              code: 'EMAIL_NOT_VERIFIED',
+              error: 'يجب تأكيد البريد الإلكتروني عبر رابط التفعيل قبل استخدام صلاحيات صاحب المنشأة.',
+            },
+            { status: 403 },
+          ),
+        )
+      }
+
+      const matchedLegacy = findPhoneUserByFirebase(verifiedUid, verifiedEmail, 'owner')
+      const bodyPhone = sanitizePlainString(body?.phone, 30)
+      const bodyName = sanitizePlainString(body?.name, 120)
+      verifiedPhone = matchedLegacy?.phone || bodyPhone || undefined
+      verifiedName = verifiedName || matchedLegacy?.name || bodyName || undefined
+      authMethod = 'firebase'
+    } else {
+      if (!verifiedUid) {
+        return applyAuthCorsHeaders(
+          req,
+          NextResponse.json(
+            { success: false, error: 'يرجى تسجيل الدخول برقم الجوال وكلمة المرور أو عبر جلسة موثقة.' },
+            { status: 401 },
+          ),
+        )
+      }
+      const matchedUser = findPhoneUserByFirebase(verifiedUid, verifiedEmail, 'visitor')
+      if (!matchedUser) {
+        return applyAuthCorsHeaders(
+          req,
+          NextResponse.json(
+            { success: false, error: 'تعذر مطابقة الحساب الموثق في قاعدة بيانات الجوال.' },
+            { status: 403 },
+          ),
+        )
+      }
+      verifiedPhone = matchedUser.phone
+      verifiedName = matchedUser.name
+      authMethod = 'phone'
     }
 
     const sessionToken = await signSessionToken({
       role,
       email: verifiedEmail,
       uid: verifiedUid,
+      phone: verifiedPhone,
+      name: verifiedName,
+      emailVerified: verifiedEmailFlag,
       authMethod,
     })
 
@@ -158,39 +322,35 @@ export async function POST(req: NextRequest) {
       success: true,
       role,
       email: verifiedEmail,
+      emailVerified: verifiedEmailFlag,
       uid: verifiedUid || null,
+      phone: verifiedPhone || null,
+      name: verifiedName || null,
       customClaimAdmin: Boolean(fbCustomClaims.admin === true),
     })
 
-    response.cookies.set('yafa-session', sessionToken, {
-      httpOnly: true,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 60 * 60 * 24 * 30,
-    })
-
-    if (role === 'admin' || role === 'owner') {
-      response.cookies.set('yafa-role', role, {
-        httpOnly: false,
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 60 * 60 * 24 * 30,
-      })
-    }
-
-    return response
-  } catch (err: any) {
-    return NextResponse.json(
-      { success: false, error: err?.message || 'حدث خطأ أثناء إنشاء الجلسة' },
-      { status: 500 },
+    setAuthSessionCookies(req, response, sessionToken, role)
+    return applyAuthCorsHeaders(req, response)
+  } catch (err) {
+    return applyAuthCorsHeaders(
+      req,
+      NextResponse.json(
+        { success: false, error: safeServerError(err, 'حدث خطأ أثناء إنشاء الجلسة') },
+        { status: 500 },
+      ),
     )
   }
 }
 
-export async function DELETE() {
+export async function DELETE(req: NextRequest) {
+  const csrf = verifyRequestOriginAndCsrf(req)
+  if (!csrf.ok) {
+    return applyAuthCorsHeaders(
+      req,
+      NextResponse.json({ success: false, error: csrf.reason || 'طلب مرفوض' }, { status: 403 }),
+    )
+  }
   const response = NextResponse.json({ success: true })
-  response.cookies.set('yafa-session', '', { httpOnly: true, path: '/', maxAge: 0, sameSite: 'lax' })
-  response.cookies.set('yafa-role', '', { path: '/', maxAge: 0, sameSite: 'lax' })
-  response.cookies.set('payload-token', '', { httpOnly: true, path: '/', maxAge: 0, sameSite: 'lax' })
-  return response
+  clearAuthSessionCookies(req, response)
+  return applyAuthCorsHeaders(req, response)
 }

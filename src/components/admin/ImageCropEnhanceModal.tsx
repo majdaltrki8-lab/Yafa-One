@@ -15,7 +15,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import type { AspectPreset } from '@/lib/appImages'
+import {
+  compressCanvasToTargetRange,
+  TARGET_MAX_IMAGE_BYTES,
+  TARGET_MIN_IMAGE_BYTES,
+  type AspectPreset,
+} from '@/lib/appImages'
 
 interface ImageCropEnhanceModalProps {
   file: File
@@ -25,6 +30,7 @@ interface ImageCropEnhanceModalProps {
   existingImageUrl?: string
   modeLabel: string // e.g. 'تغيير الصورة' or 'إضافة صورة'
   initialLabel?: string
+  uploadProgress?: number | null
   onClose: () => void
   onPublish: (result: {
     blob: Blob
@@ -91,6 +97,7 @@ export default function ImageCropEnhanceModal({
   existingImageUrl,
   modeLabel,
   initialLabel = '',
+  uploadProgress = null,
   onClose,
   onPublish,
 }: ImageCropEnhanceModalProps) {
@@ -111,9 +118,11 @@ export default function ImageCropEnhanceModal({
   const [step, setStep] = useState<'edit' | 'preview'>('edit')
   const [stagedPreviewUrl, setStagedPreviewUrl] = useState<string>('')
   const [stagedDimensions, setStagedDimensions] = useState<{ w: number; h: number }>({ w: 0, h: 0 })
+  const [stagedSizeKb, setStagedSizeKb] = useState<number>(0)
   const [submitting, setSubmitting] = useState<boolean>(false)
   const [errorMsg, setErrorMsg] = useState<string>('')
 
+  const publishLockRef = useRef<boolean>(false)
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const dragState = useRef<{ dragging: boolean; startX: number; startY: number; origPanX: number; origPanY: number }>({
     dragging: false,
@@ -239,31 +248,24 @@ export default function ImageCropEnhanceModal({
     const offscreen = document.createElement('canvas')
     const { width, height } = renderToCanvas(offscreen, maxDimension, true)
 
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      offscreen.toBlob(
-        (b) => {
-          if (b) return resolve(b)
-          offscreen.toBlob(
-            (jpgBlob) => (jpgBlob ? resolve(jpgBlob) : reject(new Error('تعذر توليد ملف الصورة النهائي'))),
-            'image/jpeg',
-            0.9,
-          )
-        },
-        'image/webp',
-        0.9,
-      )
-    })
+    const { blob } = await compressCanvasToTargetRange(
+      offscreen,
+      TARGET_MIN_IMAGE_BYTES,
+      TARGET_MAX_IMAGE_BYTES,
+    )
 
-    const previewUrl = offscreen.toDataURL('image/webp', 0.88)
+    const previewUrl = offscreen.toDataURL('image/webp', 0.85)
     return { blob, previewUrl, width, height }
   }
 
   const handlePreparePreview = async () => {
+    if (submitting || publishLockRef.current) return
     setErrorMsg('')
     try {
       const res = await buildFinalBlob()
       setStagedPreviewUrl(res.previewUrl)
       setStagedDimensions({ w: res.width, h: res.height })
+      setStagedSizeKb(Math.max(1, Math.round(res.blob.size / 1024)))
       setStep('preview')
     } catch (err: any) {
       setErrorMsg(err?.message || 'تعذر تجهيز المعاينة')
@@ -271,6 +273,8 @@ export default function ImageCropEnhanceModal({
   }
 
   const handleConfirmPublish = async () => {
+    if (publishLockRef.current || submitting) return
+    publishLockRef.current = true
     setErrorMsg('')
     setSubmitting(true)
     try {
@@ -284,15 +288,22 @@ export default function ImageCropEnhanceModal({
       })
     } catch (err: any) {
       setErrorMsg(err?.message || 'فشل رفع ونشر الصورة. يرجى المحاولة مرة أخرى.')
+    } finally {
+      publishLockRef.current = false
       setSubmitting(false)
     }
+  }
+
+  const safeClose = () => {
+    if (submitting || publishLockRef.current) return
+    onClose()
   }
 
   return (
     <div
       className="fixed inset-0 z-[1000] bg-black/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
       dir="rtl"
-      onClick={onClose}
+      onClick={safeClose}
     >
       <div
         className="w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-[#e3e9e4] overflow-hidden my-auto max-h-[94vh] flex flex-col"
@@ -313,8 +324,9 @@ export default function ImageCropEnhanceModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white"
+            onClick={safeClose}
+            disabled={submitting}
+            className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white disabled:opacity-50"
             aria-label="إغلاق المحرر"
           >
             <X className="w-4 h-4" />
@@ -326,6 +338,20 @@ export default function ImageCropEnhanceModal({
           {errorMsg && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold">
               {errorMsg}
+            </div>
+          )}
+          {submitting && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1.5">
+              <div className="flex items-center justify-between text-xs font-extrabold">
+                <span>جارٍ ضغط ورفع الصورة إلى Firebase Storage وحفظها...</span>
+                <span>{typeof uploadProgress === 'number' ? `${uploadProgress}%` : '...'}</span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-emerald-200/70 overflow-hidden">
+                <div
+                  className="h-full bg-[#064b3d] transition-all duration-200"
+                  style={{ width: `${typeof uploadProgress === 'number' ? Math.max(8, uploadProgress) : 25}%` }}
+                />
+              </div>
             </div>
           )}
 
@@ -548,7 +574,7 @@ export default function ImageCropEnhanceModal({
               <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs text-emerald-950 flex items-center gap-2 font-semibold">
                 <Eye className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span>
-                  معاينة قبل النشر — تأكد من وضوح الصورة وأبعادها ({stagedDimensions.w} × {stagedDimensions.h} بكسل) قبل رفعها ونشرها لجميع المستخدمين.
+                  معاينة قبل النشر — تأكد من وضوح الصورة وأبعادها ({stagedDimensions.w} × {stagedDimensions.h} بكسل{stagedSizeKb ? ` · ${stagedSizeKb} KB` : ''}) قبل رفعها ونشرها لجميع المستخدمين.
                 </span>
               </div>
 
@@ -591,8 +617,9 @@ export default function ImageCropEnhanceModal({
             <>
               <button
                 type="button"
-                onClick={onClose}
-                className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50"
+                onClick={safeClose}
+                disabled={submitting}
+                className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 disabled:opacity-50"
               >
                 إلغاء
               </button>
@@ -600,8 +627,8 @@ export default function ImageCropEnhanceModal({
                 <button
                   type="button"
                   onClick={handlePreparePreview}
-                  disabled={!imgEl}
-                  className="px-4 py-2.5 rounded-xl bg-[#faf3e0] border border-[#c7942c] text-[#064b3d] text-xs font-extrabold flex items-center gap-1.5 hover:bg-[#f4e7c3]"
+                  disabled={!imgEl || submitting}
+                  className="px-4 py-2.5 rounded-xl bg-[#faf3e0] border border-[#c7942c] text-[#064b3d] text-xs font-extrabold flex items-center gap-1.5 hover:bg-[#f4e7c3] disabled:opacity-50"
                 >
                   <Eye className="w-4 h-4" /> معاينة قبل النشر
                 </button>
@@ -611,7 +638,10 @@ export default function ImageCropEnhanceModal({
                   disabled={!imgEl || submitting}
                   className="px-4 py-2.5 rounded-xl bg-[#064b3d] text-white text-xs font-extrabold flex items-center gap-1.5 hover:bg-[#04372c] disabled:opacity-60"
                 >
-                  <Upload className="w-4 h-4" /> {submitting ? 'جارٍ الرفع والنشر...' : 'حفظ ونشر فوراً'}
+                  <Upload className="w-4 h-4" />
+                  {submitting
+                    ? `جارٍ الرفع (${typeof uploadProgress === 'number' ? `${uploadProgress}%` : '...'})`
+                    : 'حفظ ونشر فوراً'}
                 </button>
               </div>
             </>
@@ -621,7 +651,7 @@ export default function ImageCropEnhanceModal({
                 type="button"
                 onClick={() => setStep('edit')}
                 disabled={submitting}
-                className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50"
+                className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold hover:bg-slate-50 disabled:opacity-50"
               >
                 العودة للتعديل والقص
               </button>
@@ -631,7 +661,10 @@ export default function ImageCropEnhanceModal({
                 disabled={submitting}
                 className="px-5 py-2.5 rounded-xl bg-[#064b3d] text-white text-xs font-extrabold flex items-center gap-1.5 hover:bg-[#04372c] disabled:opacity-60"
               >
-                <Check className="w-4 h-4" /> {submitting ? 'جارٍ الحفظ في Firebase...' : 'اعتماد ونشر لجميع المستخدمين'}
+                <Check className="w-4 h-4" />
+                {submitting
+                  ? `جارٍ الحفظ والرفع (${typeof uploadProgress === 'number' ? `${uploadProgress}%` : '...'})`
+                  : 'اعتماد ونشر لجميع المستخدمين'}
               </button>
             </>
           )}

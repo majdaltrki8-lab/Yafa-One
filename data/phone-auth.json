@@ -1,0 +1,16 @@
+{
+  "users": {},
+  "otps": {},
+  "loginAttempts": {
+    "owner:+967771234567": {
+      "failures": 1,
+      "firstFailureAt": 1796241649631,
+      "lockedUntil": 0
+    },
+    "ip:127.0.0.1": {
+      "failures": 1,
+      "firstFailureAt": 1796241649631,
+      "lockedUntil": 0
+    }
+  }
+}

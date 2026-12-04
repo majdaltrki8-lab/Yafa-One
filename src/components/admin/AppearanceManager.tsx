@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Palette,
   Eye,
@@ -35,6 +35,7 @@ export default function AppearanceManager() {
   const [saveSuccess, setSaveSuccess] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
   const [confirmReset, setConfirmReset] = useState(false)
+  const savingLockRef = useRef(false)
 
   // Load from local storage and backend on mount
   useEffect(() => {
@@ -138,10 +139,13 @@ export default function AppearanceManager() {
   }
 
   const executeResetToDefault = async () => {
+    if (savingLockRef.current || saving) return
+    savingLockRef.current = true
     setConfirmReset(false)
     setErrorMsg('')
     try {
       setSaving(true)
+      const fbAuth = await verifyFirebaseAdminAuthority()
       const resetDoc: AppAppearance = {
         ...defaultAppearance,
         version: (appearance.version || 1) + 1,
@@ -150,7 +154,6 @@ export default function AppearanceManager() {
       setAppearance(resetDoc)
       setLocalAppearance(resetDoc)
 
-      const fbAuth = await verifyFirebaseAdminAuthority()
       let cloudSynced = false
       if (fbAuth.isAdmin) {
         try {
@@ -183,21 +186,29 @@ export default function AppearanceManager() {
         setSaveSuccess(true)
         setTimeout(() => setSaveSuccess(false), 3000)
       } else {
-        throw new Error(data?.error || 'فشلت استعادة الإعدادات على الخادم')
+        throw new Error(
+          !fbAuth.isAdmin
+            ? fbAuth.reason || 'يتطلب الحفظ السحابي تسجيل الدخول بحساب المدير العام في Firebase.'
+            : data?.error || 'فشلت استعادة الإعدادات على الخادم',
+        )
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'فشلت استعادة الإعدادات')
     } finally {
+      savingLockRef.current = false
       setSaving(false)
     }
   }
 
   const handleSave = async () => {
+    if (savingLockRef.current || saving) return
+    savingLockRef.current = true
     setSaving(true)
     setErrorMsg('')
     setSaveSuccess(false)
 
     try {
+      const fbAuth = await verifyFirebaseAdminAuthority()
       const nextPayload: AppAppearance = {
         ...appearance,
         version: (appearance.version || 1) + 1,
@@ -208,7 +219,6 @@ export default function AppearanceManager() {
       setLocalAppearance(nextPayload)
 
       // 2. Persist directly to Firestore with verified Firebase Admin session for live Web + APK sync
-      const fbAuth = await verifyFirebaseAdminAuthority()
       let firestoreSynced = false
       if (fbAuth.isAdmin) {
         try {
@@ -246,11 +256,16 @@ export default function AppearanceManager() {
         setLocalAppearance(finalAppearance)
         setTimeout(() => setSaveSuccess(false), 4000)
       } else {
-        throw new Error(data?.error || 'فشل الحفظ على الخادم: غير مصرح')
+        throw new Error(
+          !fbAuth.isAdmin
+            ? fbAuth.reason || 'يتطلب الحفظ السحابي تسجيل الدخول بحساب المدير العام في Firebase.'
+            : data?.error || 'فشل الحفظ على الخادم: غير مصرح',
+        )
       }
     } catch (err: any) {
       setErrorMsg(err.message || 'حدث خطأ أثناء الحفظ')
     } finally {
+      savingLockRef.current = false
       setSaving(false)
     }
   }

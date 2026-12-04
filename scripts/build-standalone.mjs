@@ -2,23 +2,50 @@ import { build } from 'esbuild'
 import { execSync } from 'child_process'
 import path from 'path'
 import fs from 'fs'
+import JavaScriptObfuscator from 'javascript-obfuscator'
 
 const rootDir = process.cwd()
 
+const excludeAdminWorkspacePlugin = {
+  name: 'exclude-admin-workspace',
+  setup(buildApi) {
+    buildApi.onResolve({ filter: /(^|\/)components\/admin(\/|$)|LegacyAdminWorkspace/ }, (args) => {
+      throw new Error(
+        `[Security Guard] Admin module "${args.path}" is strictly forbidden in the public standalone/Android bundle (imported from ${args.importer}).`,
+      )
+    })
+  },
+}
+
 async function buildStandalone() {
-  console.log('[1/3] Bundling Yafa One standalone application with esbuild...')
-  
+  console.log('[1/3] Bundling Yafa One public standalone application with esbuild...')
+
+  const apiOrigin =
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.FIGMA_PUBLIC_URL ||
+    'https://ais-pre-wyfhgmprvy5tciy3ynscos-623825382652.europe-west1.run.app'
+
+  const outJsPath = path.join(rootDir, 'public', 'app.js')
+  const outMapPath = `${outJsPath}.map`
+  if (fs.existsSync(outMapPath)) {
+    fs.unlinkSync(outMapPath)
+  }
+
   await build({
     entryPoints: [path.join(rootDir, 'src', 'standalone-entry.tsx')],
     bundle: true,
-    outfile: path.join(rootDir, 'public', 'app.js'),
+    outfile: outJsPath,
     format: 'esm',
     minify: true,
     sourcemap: false,
+    legalComments: 'none',
+    drop: ['debugger'],
     target: ['es2020', 'chrome80', 'edge80'],
+    plugins: [excludeAdminWorkspacePlugin],
     define: {
       'process.env.NODE_ENV': '"production"',
-      'process.env.NEXT_PUBLIC_SITE_URL': '"https://com.yafaone.app"',
+      'process.env.NEXT_PUBLIC_PUBLIC_APP_ONLY': '"1"',
+      'process.env.NEXT_PUBLIC_SITE_URL': JSON.stringify(apiOrigin),
     },
     loader: {
       '.png': 'dataurl',
@@ -26,7 +53,27 @@ async function buildStandalone() {
       '.svg': 'text',
     },
   })
-  console.log('✔ Generated public/app.js')
+
+  // Apply production JS obfuscation for standalone/Android WebView bundle without breaking WebView/Capacitor globals
+  const bundledCode = fs.readFileSync(outJsPath, 'utf-8')
+  const obfuscatedResult = JavaScriptObfuscator.obfuscate(bundledCode, {
+    compact: true,
+    controlFlowFlattening: false,
+    deadCodeInjection: false,
+    debugProtection: false,
+    disableConsoleOutput: false,
+    identifierNamesGenerator: 'hexadecimal',
+    renameGlobals: false,
+    selfDefending: false,
+    simplify: true,
+    splitStrings: false,
+    stringArray: true,
+    stringArrayEncoding: ['base64'],
+    stringArrayThreshold: 0.65,
+    unicodeEscapeSequence: false,
+  })
+  fs.writeFileSync(outJsPath, obfuscatedResult.getObfuscatedCode(), 'utf-8')
+  console.log('✔ Generated & obfuscated public/app.js (public-only, no admin modules, no source maps)')
 
   console.log('[2/3] Compiling Tailwind CSS design system with @tailwindcss/cli...')
   execSync('npx @tailwindcss/cli -i "src/app/(frontend)/styles.css" -o "public/app.css"', {

@@ -61,7 +61,12 @@ export function renderHeadCustomCode(
 
 export function BodyCustomCode({ html }: { html: string | undefined }) {
   if (!html) return null
-  const contents = { __html: html }
+  const sanitized = html
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, '')
+    .replace(/<\/?(iframe|object|embed|form)[^>]*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '')
+  const contents = { __html: sanitized }
 
   return (
     <div

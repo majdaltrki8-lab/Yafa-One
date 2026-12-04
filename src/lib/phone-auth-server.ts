@@ -3,12 +3,14 @@ import 'server-only'
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
+import firebaseConfig from '../../firebase-applet-config.json'
 
 export type PhoneAuthRole = 'visitor' | 'owner'
 export type OtpPurpose = 'register' | 'reset'
 
 export interface PhoneUserRecord {
   id: string
+  firebaseUid?: string
   role: PhoneAuthRole
   phone: string // +9677xxxxxxxx
   phoneLocal: string // 7xxxxxxxx
@@ -55,12 +57,13 @@ const DATA_DIR = path.join(process.cwd(), 'data')
 const DB_FILE = path.join(DATA_DIR, 'phone-auth.json')
 const LOCAL_KEY_FILE = path.join(DATA_DIR, '.phone-auth.key')
 
-const OTP_TTL_MS = 5 * 60 * 1000 // 5 minutes
-const OTP_RESEND_COOLDOWN_MS = 60 * 1000 // 60 seconds
+export const OTP_TTL_MS = 5 * 60 * 1000 // 5 minutes
+export const OTP_RESEND_COOLDOWN_MS = 60 * 1000 // 60 seconds
 const OTP_WINDOW_MS = 15 * 60 * 1000 // 15 minutes
 const OTP_MAX_SENDS_PER_WINDOW = 5
-const OTP_MAX_VERIFY_ATTEMPTS = 5
+export const OTP_MAX_VERIFY_ATTEMPTS = 5
 const LOGIN_MAX_FAILURES = 5
+const IP_LOGIN_MAX_FAILURES = 20
 const LOGIN_LOCKOUT_MS = 15 * 60 * 1000 // 15 minutes
 
 function ensureDataDir(): void {
@@ -119,7 +122,6 @@ function loadDb(): PhoneAuthDb {
 function saveDb(db: PhoneAuthDb): void {
   ensureDataDir()
   const now = Date.now()
-  // Prune expired OTPs and old lockouts
   for (const [k, rec] of Object.entries(db.otps)) {
     if (now > rec.expiresAt + 60 * 60 * 1000) {
       delete db.otps[k]
@@ -141,15 +143,20 @@ export function normalizeYemeniPhone(rawInput: string): {
   local: string
 } | null {
   if (!rawInput || typeof rawInput !== 'string') return null
-  // Convert Arabic-Indic / Eastern Arabic digits to ASCII digits
   const ascii = rawInput
     .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
     .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
-  let cleaned = ascii.replace(/[^\d+]/g, '')
-  if (cleaned.startsWith('+')) cleaned = cleaned.slice(1)
-  if (cleaned.startsWith('00')) cleaned = cleaned.slice(2)
-  if (cleaned.startsWith('967')) cleaned = cleaned.slice(3)
-  if (cleaned.startsWith('0')) cleaned = cleaned.slice(1)
+  let cleaned = ascii.replace(/[^\d]/g, '')
+
+  while (cleaned.startsWith('00') && cleaned.length > 9) {
+    cleaned = cleaned.slice(2)
+  }
+  while (cleaned.startsWith('967') && cleaned.length > 9) {
+    cleaned = cleaned.slice(3)
+  }
+  while (cleaned.startsWith('0') && cleaned.length > 9) {
+    cleaned = cleaned.slice(1)
+  }
 
   // Yemeni mobile numbers are 9 digits starting with 70, 71, 73, 77, or 78
   if (!/^7[01378]\d{7}$/.test(cleaned)) {
@@ -223,10 +230,12 @@ function hashOtpCode(purpose: OtpPurpose, role: PhoneAuthRole, phone: string, co
 export function getWhatsAppConfigStatus(): {
   configured: boolean
   missingEnv: string[]
+  invalidConfigReason?: string
   phoneNumberId?: string
   accessToken?: string
   templateName?: string
   templateLang: string
+  templateCopyButton: 'auto' | 'true' | 'false'
   apiVersion: string
 } {
   const accessToken = (process.env.WHATSAPP_ACCESS_TOKEN || '').trim()
@@ -234,18 +243,30 @@ export function getWhatsAppConfigStatus(): {
   const templateName = (process.env.WHATSAPP_TEMPLATE_NAME || '').trim()
   const templateLang = (process.env.WHATSAPP_TEMPLATE_LANG || 'ar').trim() || 'ar'
   const apiVersion = (process.env.WHATSAPP_API_VERSION || 'v21.0').trim() || 'v21.0'
+  const copyButtonEnv = (process.env.WHATSAPP_TEMPLATE_COPY_BUTTON || 'auto').trim().toLowerCase()
+  const templateCopyButton: 'auto' | 'true' | 'false' =
+    copyButtonEnv === 'true' ? 'true' : copyButtonEnv === 'false' ? 'false' : 'auto'
 
   const missingEnv: string[] = []
   if (!accessToken) missingEnv.push('WHATSAPP_ACCESS_TOKEN')
   if (!phoneNumberId) missingEnv.push('WHATSAPP_PHONE_NUMBER_ID')
 
+  let invalidConfigReason: string | undefined
+  if (phoneNumberId && !/^\d{6,25}$/.test(phoneNumberId)) {
+    invalidConfigReason = 'قيمة WHATSAPP_PHONE_NUMBER_ID غير صالحة (يجب أن تكون المعرّف الرقمي لرقم المرسل في Meta).'
+  } else if (accessToken && accessToken.length < 20) {
+    invalidConfigReason = 'قيمة WHATSAPP_ACCESS_TOKEN تبدو غير مكتملة أو غير صالحة.'
+  }
+
   return {
-    configured: missingEnv.length === 0,
+    configured: missingEnv.length === 0 && !invalidConfigReason,
     missingEnv,
+    invalidConfigReason,
     phoneNumberId: phoneNumberId || undefined,
     accessToken: accessToken || undefined,
     templateName: templateName || undefined,
     templateLang,
+    templateCopyButton,
     apiVersion,
   }
 }
@@ -254,6 +275,96 @@ export function getClientIp(headers: Headers): string {
   const xff = headers.get('x-forwarded-for')
   if (xff) return xff.split(',')[0].trim()
   return headers.get('x-real-ip') || '127.0.0.1'
+}
+
+function buildWhatsAppTemplatePayload(params: {
+  toDigits: string
+  templateName: string
+  templateLang: string
+  otpCode: string
+  includeCopyButton: boolean
+}) {
+  const components: Array<Record<string, any>> = [
+    {
+      type: 'body',
+      parameters: [{ type: 'text', text: params.otpCode }],
+    },
+  ]
+  if (params.includeCopyButton) {
+    components.push({
+      type: 'button',
+      sub_type: 'url',
+      index: '0',
+      parameters: [{ type: 'text', text: params.otpCode }],
+    })
+  }
+  return {
+    messaging_product: 'whatsapp',
+    recipient_type: 'individual',
+    to: params.toDigits,
+    type: 'template',
+    template: {
+      name: params.templateName,
+      language: { code: params.templateLang },
+      components,
+    },
+  }
+}
+
+function formatMetaWhatsAppError(status: number, respJson: any): string {
+  const errObj = respJson?.error || {}
+  const code = Number(errObj.code || 0)
+  const subcode = Number(errObj.error_subcode || 0)
+  const rawMsg = String(errObj.message || '').trim()
+
+  if (code === 190 || status === 401) {
+    return 'رمز الوصول إلى WhatsApp Cloud API (WHATSAPP_ACCESS_TOKEN) غير صالح أو منتهي الصلاحية.'
+  }
+  if (code === 10 || code === 100 || subcode === 33) {
+    return 'معرّف رقم المرسل (WHATSAPP_PHONE_NUMBER_ID) غير صحيح أو لا يملك صلاحية الإرسال في Meta.'
+  }
+  if (code === 131030) {
+    return 'رقم المستلم غير مضاف ضمن أرقام الاختبار المسموح بها في لوحة Meta WhatsApp API (وضع الاختبار).'
+  }
+  if (code === 131026) {
+    return 'تعذر تسليم الرسالة: تأكد من أن رقم الجوال مسجل على تطبيق واتساب.'
+  }
+  if (code === 131047) {
+    return 'يتطلب إرسال رمز التحقق عبر واتساب استخدام قالب تحقق معتمد في Meta (WHATSAPP_TEMPLATE_NAME) لأنه خارج نافذة الـ 24 ساعة.'
+  }
+  if (code === 132001 || code === 132005) {
+    return 'قالب التحقق المحدد (WHATSAPP_TEMPLATE_NAME) غير موجود أو غير معتمد بعد أو اللغة (WHATSAPP_TEMPLATE_LANG) غير مطابقة.'
+  }
+  if (code === 132000 || code === 132012 || code === 132018) {
+    return 'بنية متغيرات قالب التحقق في Meta لا تطابق القالب المعتمد (تحقق من متغير الكود {{1}} وزر النسخ في القالب).'
+  }
+  if (code === 131056 || code === 130429 || code === 4 || status === 429) {
+    return 'تم بلوغ حد الإرسال المؤقت لدى خدمة واتساب، يرجى المحاولة بعد دقيقة.'
+  }
+  if (code === 368) {
+    return 'تم تقييد الإرسال مؤقتاً من حساب Meta Business. يرجى مراجعة حالة حساب واتساب للأعمال.'
+  }
+  return rawMsg
+    ? `تعذر إرسال رمز واتساب من Meta API (${code || status}): ${rawMsg}`
+    : `فشل الإرسال من WhatsApp Cloud API (HTTP ${status}).`
+}
+
+async function sendMetaWhatsAppRequest(
+  graphUrl: string,
+  accessToken: string,
+  payloadBody: Record<string, any>,
+): Promise<{ ok: boolean; status: number; json: any }> {
+  const resp = await fetch(graphUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payloadBody),
+    signal: AbortSignal.timeout(12000),
+  })
+  const json = await resp.json().catch(() => null)
+  return { ok: resp.ok, status: resp.status, json }
 }
 
 export async function issueWhatsAppOtp(params: {
@@ -344,7 +455,8 @@ export async function issueWhatsAppOtp(params: {
       code: 'WHATSAPP_NOT_CONFIGURED',
       missingEnv: wa.missingEnv,
       error:
-        'خدمة WhatsApp Business Cloud API غير مهيأة على الخادم. لإكمال ربط واتساب وإرسال رموز التحقق الحقيقية، يرجى توفير متغيرات البيئة التالية: WHATSAPP_ACCESS_TOKEN (رمز الوصول لنظام واتساب للأعمال) و WHATSAPP_PHONE_NUMBER_ID (معرّف رقم الهاتف المرسل)، واختيارياً WHATSAPP_TEMPLATE_NAME.',
+        wa.invalidConfigReason ||
+        'خدمة WhatsApp Business Cloud API غير مهيأة على الخادم. لإرسال رموز تحقق حقيقية عبر واتساب، يرجى ضبط متغيرات البيئة: WHATSAPP_ACCESS_TOKEN و WHATSAPP_PHONE_NUMBER_ID و WHATSAPP_TEMPLATE_NAME في إعدادات الخادم.',
     }
   }
 
@@ -353,23 +465,44 @@ export async function issueWhatsAppOtp(params: {
     params.purpose === 'register' ? 'تأكيد تسجيل الحساب' : 'استعادة كلمة المرور'
 
   const graphUrl = `https://graph.facebook.com/${wa.apiVersion}/${encodeURIComponent(wa.phoneNumberId)}/messages`
-  const payloadBody = wa.templateName
-    ? {
-        messaging_product: 'whatsapp',
-        to: normalized.digits,
-        type: 'template',
-        template: {
-          name: wa.templateName,
-          language: { code: wa.templateLang },
-          components: [
-            {
-              type: 'body',
-              parameters: [{ type: 'text', text: otpCode }],
-            },
-          ],
-        },
+
+  try {
+    let result: { ok: boolean; status: number; json: any }
+
+    if (wa.templateName) {
+      const tryWithCopyButton = wa.templateCopyButton !== 'false'
+      result = await sendMetaWhatsAppRequest(
+        graphUrl,
+        wa.accessToken,
+        buildWhatsAppTemplatePayload({
+          toDigits: normalized.digits,
+          templateName: wa.templateName,
+          templateLang: wa.templateLang,
+          otpCode,
+          includeCopyButton: tryWithCopyButton,
+        }),
+      )
+
+      const metaCode = Number(result.json?.error?.code || 0)
+      if (
+        !result.ok &&
+        wa.templateCopyButton === 'auto' &&
+        (metaCode === 132000 || metaCode === 132012 || metaCode === 132018)
+      ) {
+        result = await sendMetaWhatsAppRequest(
+          graphUrl,
+          wa.accessToken,
+          buildWhatsAppTemplatePayload({
+            toDigits: normalized.digits,
+            templateName: wa.templateName,
+            templateLang: wa.templateLang,
+            otpCode,
+            includeCopyButton: false,
+          }),
+        )
       }
-    : {
+    } else {
+      result = await sendMetaWhatsAppRequest(graphUrl, wa.accessToken, {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         to: normalized.digits,
@@ -378,35 +511,26 @@ export async function issueWhatsAppOtp(params: {
           preview_url: false,
           body: `منصة يافع ون: رمز ${purposeLabel} هو ${otpCode} (صالح لمدة 5 دقائق). لا تشارك هذا الرمز مع أي شخص.`,
         },
-      }
+      })
+    }
 
-  try {
-    const resp = await fetch(graphUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${wa.accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payloadBody),
-    })
-
-    const respJson = await resp.json().catch(() => null)
-    if (!resp.ok) {
-      const apiMsg =
-        respJson?.error?.message || `فشل الإرسال من WhatsApp Cloud API (HTTP ${resp.status})`
+    if (!result.ok) {
       return {
         ok: false,
         status: 502,
         code: 'WHATSAPP_API_ERROR',
-        error: `تعذر إرسال رمز واتساب: ${apiMsg}`,
+        error: formatMetaWhatsAppError(result.status, result.json),
       }
     }
   } catch (err: any) {
+    const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError'
     return {
       ok: false,
       status: 502,
       code: 'WHATSAPP_NETWORK_ERROR',
-      error: err?.message || 'تعذر الاتصال بخدمة WhatsApp Business Cloud API.',
+      error: isTimeout
+        ? 'انتهت مهلة الاتصال بخادم WhatsApp Cloud API. تحقق من الشبكة وأعد المحاولة.'
+        : 'تعذر الاتصال بخدمة WhatsApp Business Cloud API.',
     }
   }
 
@@ -433,15 +557,16 @@ export async function issueWhatsAppOtp(params: {
   }
 }
 
-function consumeVerifiedOtp(
+function verifyOtpChallenge(
   db: PhoneAuthDb,
   purpose: OtpPurpose,
   role: PhoneAuthRole,
   e164Phone: string,
   otpCode: string,
-): { ok: boolean; status: number; error?: string } {
+): { ok: boolean; status: number; error?: string; challengeKey?: string } {
   const cleanCode = String(otpCode || '')
     .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
     .replace(/\D/g, '')
 
   if (!/^\d{6}$/.test(cleanCode)) {
@@ -465,7 +590,7 @@ function consumeVerifiedOtp(
     return {
       ok: false,
       status: 410,
-      error: 'انتهت صلاحية رمز التحقق. يرجى طلب رمز جديد عبر واتساب.',
+      error: 'انتهت صلاحية رمز التحقق (5 دقائق). يرجى طلب رمز جديد عبر واتساب.',
     }
   }
 
@@ -486,24 +611,118 @@ function consumeVerifiedOtp(
 
   if (!valid) {
     challenge.attempts += 1
+    const exhausted = challenge.attempts >= OTP_MAX_VERIFY_ATTEMPTS
+    if (exhausted) {
+      delete db.otps[challengeKey]
+    }
     saveDb(db)
     const remaining = Math.max(0, OTP_MAX_VERIFY_ATTEMPTS - challenge.attempts)
     return {
       ok: false,
-      status: 401,
+      status: exhausted ? 429 : 401,
       error:
         remaining > 0
           ? `رمز التحقق غير صحيح. المحاولات المتبقية: ${remaining}.`
-          : 'تم استنفاد محاولات التحقق. يرجى طلب رمز جديد.',
+          : 'تم استنفاد محاولات التحقق. يرجى طلب رمز جديد عبر واتساب.',
     }
   }
 
-  // Single-use OTP: delete immediately after verification
-  delete db.otps[challengeKey]
-  return { ok: true, status: 200 }
+  return { ok: true, status: 200, challengeKey }
 }
 
-export function registerPhoneAccountWithOtp(params: {
+async function createOrSyncFirebaseBridgeUser(params: {
+  email: string
+  password: string
+  displayName: string
+  createOnly?: boolean
+}): Promise<{ ok: boolean; status: number; uid?: string; error?: string }> {
+  const apiKey = (firebaseConfig?.apiKey || '').trim()
+  if (!apiKey) {
+    return {
+      ok: false,
+      status: 500,
+      error: 'إعدادات Firebase Authentication غير متوفرة على الخادم.',
+    }
+  }
+
+  try {
+    const signUpRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: params.email,
+          password: params.password,
+          displayName: params.displayName,
+          returnSecureToken: true,
+        }),
+        signal: AbortSignal.timeout(10000),
+      },
+    )
+    const signUpJson = await signUpRes.json().catch(() => null)
+
+    if (signUpRes.ok && signUpJson?.localId) {
+      return { ok: true, status: 200, uid: String(signUpJson.localId) }
+    }
+
+    const fbMsg = String(signUpJson?.error?.message || '')
+    if (fbMsg === 'OPERATION_NOT_ALLOWED') {
+      return {
+        ok: false,
+        status: 503,
+        error:
+          'مزود تسجيل الدخول بالبريد وكلمة المرور غير مفعّل في Firebase Console (Authentication -> Sign-in method -> Email/Password). يرجى تفعيله لإتمام إنشاء الحساب.',
+      }
+    }
+
+    if (fbMsg === 'EMAIL_EXISTS') {
+      if (params.createOnly) {
+        return {
+          ok: false,
+          status: 409,
+          error: 'رقم الجوال مسجل مسبقاً في نظام المصادقة. يمكنك تسجيل الدخول مباشرة.',
+        }
+      }
+      const signInRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: params.email,
+            password: params.password,
+            returnSecureToken: true,
+          }),
+          signal: AbortSignal.timeout(10000),
+        },
+      )
+      const signInJson = await signInRes.json().catch(() => null)
+      if (signInRes.ok && signInJson?.localId) {
+        return { ok: true, status: 200, uid: String(signInJson.localId) }
+      }
+      return {
+        ok: false,
+        status: 502,
+        error: 'تعذر مطابقة حساب المصادقة في Firebase.',
+      }
+    }
+
+    return {
+      ok: false,
+      status: 502,
+      error: `تعذر إنشاء حساب المصادقة في Firebase (${fbMsg || signUpRes.status}).`,
+    }
+  } catch {
+    return {
+      ok: false,
+      status: 502,
+      error: 'تعذر الاتصال بخدمة Firebase Authentication حالياً. أعد المحاولة.',
+    }
+  }
+}
+
+export async function registerPhoneAccountWithOtp(params: {
   phoneRaw: string
   password: string
   otpCode: string
@@ -512,13 +731,13 @@ export function registerPhoneAccountWithOtp(params: {
   establishmentName?: string
   district?: string
   activity?: string
-}): {
+}): Promise<{
   ok: boolean
   status: number
   error?: string
   user?: PhoneUserRecord
   fbBridgeSecret?: string
-} {
+}> {
   const normalized = normalizeYemeniPhone(params.phoneRaw)
   if (!normalized) {
     return { ok: false, status: 400, error: 'رقم الجوال اليمني غير صحيح.' }
@@ -538,19 +757,37 @@ export function registerPhoneAccountWithOtp(params: {
     return { ok: false, status: 409, error: 'رقم الجوال مسجل مسبقاً. يرجى تسجيل الدخول.' }
   }
 
-  const otpCheck = consumeVerifiedOtp(db, 'register', params.role, normalized.e164, params.otpCode)
-  if (!otpCheck.ok) {
+  const otpCheck = verifyOtpChallenge(db, 'register', params.role, normalized.e164, params.otpCode)
+  if (!otpCheck.ok || !otpCheck.challengeKey) {
     return { ok: false, status: otpCheck.status, error: otpCheck.error }
   }
 
-  const { salt, hash } = hashPasswordScrypt(params.password)
   const fbBridgeSecret = crypto.randomBytes(24).toString('base64url')
   const fbBridgeEmail = `${params.role}.${normalized.local}@phone.yafaone.app`
+
+  const fbCreated = await createOrSyncFirebaseBridgeUser({
+    email: fbBridgeEmail,
+    password: fbBridgeSecret,
+    displayName: cleanName,
+    createOnly: true,
+  })
+  if (!fbCreated.ok || !fbCreated.uid) {
+    return {
+      ok: false,
+      status: fbCreated.status,
+      error: fbCreated.error || 'تعذر إنشاء الحساب في Firebase Authentication.',
+    }
+  }
+
+  delete db.otps[otpCheck.challengeKey]
+
+  const { salt, hash } = hashPasswordScrypt(params.password)
   const nowIso = new Date().toISOString()
   const estId = params.role === 'owner' ? `EST-${Date.now().toString().slice(-6)}` : undefined
 
   const user: PhoneUserRecord = {
     id: `${params.role}_${normalized.local}_${crypto.randomBytes(4).toString('hex')}`,
+    firebaseUid: fbCreated.uid,
     role: params.role,
     phone: normalized.e164,
     phoneLocal: normalized.local,
@@ -574,19 +811,19 @@ export function registerPhoneAccountWithOtp(params: {
   return { ok: true, status: 201, user, fbBridgeSecret }
 }
 
-export function loginPhoneAccount(params: {
+export async function loginPhoneAccount(params: {
   phoneRaw: string
   password: string
   role: PhoneAuthRole
   clientIp: string
-}): {
+}): Promise<{
   ok: boolean
   status: number
   error?: string
   retryAfterSeconds?: number
   user?: PhoneUserRecord
   fbBridgeSecret?: string
-} {
+}> {
   const normalized = normalizeYemeniPhone(params.phoneRaw)
   if (!normalized) {
     return { ok: false, status: 400, error: 'أدخل رقم جوال يمني صحيحاً.' }
@@ -627,6 +864,16 @@ export function loginPhoneAccount(params: {
       firstFailureAt: withinWindow ? prev.firstFailureAt : now,
       lockedUntil: failures >= LOGIN_MAX_FAILURES ? now + LOGIN_LOCKOUT_MS : 0,
     }
+
+    const prevIp = db.loginAttempts[ipKey]
+    const ipWithin = prevIp && now - prevIp.firstFailureAt < LOGIN_LOCKOUT_MS
+    const ipFailures = ipWithin ? prevIp.failures + 1 : 1
+    db.loginAttempts[ipKey] = {
+      failures: ipFailures,
+      firstFailureAt: ipWithin ? prevIp.firstFailureAt : now,
+      lockedUntil: ipFailures >= IP_LOGIN_MAX_FAILURES ? now + LOGIN_LOCKOUT_MS : 0,
+    }
+
     saveDb(db)
     return {
       ok: false,
@@ -635,9 +882,8 @@ export function loginPhoneAccount(params: {
     }
   }
 
-  // Successful login resets failure counter
   delete db.loginAttempts[attemptKey]
-  saveDb(db)
+  delete db.loginAttempts[ipKey]
 
   let fbBridgeSecret: string | undefined
   try {
@@ -646,6 +892,21 @@ export function loginPhoneAccount(params: {
     fbBridgeSecret = undefined
   }
 
+  if (!user.firebaseUid && fbBridgeSecret) {
+    const fbSynced = await createOrSyncFirebaseBridgeUser({
+      email: user.fbBridgeEmail,
+      password: fbBridgeSecret,
+      displayName: user.name,
+      createOnly: false,
+    })
+    if (fbSynced.ok && fbSynced.uid) {
+      user.firebaseUid = fbSynced.uid
+      user.updatedAt = new Date().toISOString()
+      db.users[userKey] = user
+    }
+  }
+
+  saveDb(db)
   return { ok: true, status: 200, user, fbBridgeSecret }
 }
 
@@ -674,11 +935,12 @@ export function resetPhonePasswordWithOtp(params: {
     return { ok: false, status: 404, error: 'لا يوجد حساب مسجل بهذا الرقم.' }
   }
 
-  const otpCheck = consumeVerifiedOtp(db, 'reset', params.role, normalized.e164, params.otpCode)
-  if (!otpCheck.ok) {
+  const otpCheck = verifyOtpChallenge(db, 'reset', params.role, normalized.e164, params.otpCode)
+  if (!otpCheck.ok || !otpCheck.challengeKey) {
     return { ok: false, status: otpCheck.status, error: otpCheck.error }
   }
 
+  delete db.otps[otpCheck.challengeKey]
   const { salt, hash } = hashPasswordScrypt(params.newPassword)
   user.passwordSalt = salt
   user.passwordHash = hash
@@ -688,4 +950,19 @@ export function resetPhonePasswordWithOtp(params: {
   saveDb(db)
 
   return { ok: true, status: 200, phone: normalized.e164 }
+}
+
+export function findPhoneUserByFirebase(
+  firebaseUid: string,
+  fbEmail: string,
+  role: PhoneAuthRole,
+): PhoneUserRecord | null {
+  const cleanEmail = String(fbEmail || '').trim().toLowerCase()
+  const db = loadDb()
+  for (const user of Object.values(db.users)) {
+    if (user.role !== role) continue
+    if (user.firebaseUid && user.firebaseUid === firebaseUid) return user
+    if (user.fbBridgeEmail.toLowerCase() === cleanEmail) return user
+  }
+  return null
 }

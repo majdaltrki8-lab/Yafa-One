@@ -1,14 +1,38 @@
+import fs from 'fs'
+import path from 'path'
+
 function getSessionSecret(): string {
   const envSecret = process.env.SESSION_SECRET || process.env.PAYLOAD_SECRET
   if (envSecret && envSecret.length >= 16) return envSecret
 
   const g = globalThis as typeof globalThis & { __yafaSessionSecret?: string }
-  if (!g.__yafaSessionSecret) {
+  if (g.__yafaSessionSecret) return g.__yafaSessionSecret
+
+  try {
+    const dataDir = path.join(process.cwd(), 'data')
+    const keyFile = path.join(dataDir, '.phone-auth.key')
+    if (fs.existsSync(keyFile)) {
+      const hex = fs.readFileSync(keyFile, 'utf-8').trim()
+      if (/^[a-f0-9]{64}$/i.test(hex)) {
+        g.__yafaSessionSecret = hex
+        return hex
+      }
+    }
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true })
+    }
+    const bytes = new Uint8Array(32)
+    crypto.getRandomValues(bytes)
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    fs.writeFileSync(keyFile, hex, { mode: 0o600 })
+    g.__yafaSessionSecret = hex
+    return hex
+  } catch {
     const bytes = new Uint8Array(32)
     crypto.getRandomValues(bytes)
     g.__yafaSessionSecret = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    return g.__yafaSessionSecret
   }
-  return g.__yafaSessionSecret
 }
 
 export type SessionRole = 'visitor' | 'owner' | 'admin'
@@ -19,6 +43,7 @@ export interface SessionPayload {
   uid?: string
   phone?: string
   name?: string
+  emailVerified?: boolean
   authMethod?: 'phone' | 'firebase' | 'payload'
   exp: number
 }
@@ -56,7 +81,10 @@ async function getHmacKey(): Promise<CryptoKey> {
   )
 }
 
-export async function signSessionToken(payload: Omit<SessionPayload, 'exp'>, ttlMs = 30 * 24 * 60 * 60 * 1000): Promise<string> {
+export async function signSessionToken(
+  payload: Omit<SessionPayload, 'exp'>,
+  ttlMs = 30 * 24 * 60 * 60 * 1000,
+): Promise<string> {
   const fullPayload: SessionPayload = {
     ...payload,
     exp: Date.now() + ttlMs,

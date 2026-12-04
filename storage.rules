@@ -11,6 +11,10 @@ service firebase.storage {
       return request.auth != null;
     }
 
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isVerifiedAdmin() {
       return isSignedIn() && (
         request.auth.token.admin == true ||
@@ -38,20 +42,20 @@ service firebase.storage {
         && resource.metadata.ownerId == request.auth.uid;
     }
 
-    // Store logos, covers, gallery (strictly scoped to uploader ownerId or verified admin)
+    // Store logos, covers, gallery (strictly scoped to email-verified uploader ownerId or verified admin)
     match /establishments/{establishmentId}/{allPaths=**} {
       allow read: if true;
-      allow create: if isValidImageUpload() && (hasIncomingOwner() || isVerifiedAdmin());
-      allow update: if isValidImageUpload() && ((isExistingOwner() && hasIncomingOwner()) || isVerifiedAdmin());
-      allow delete: if isExistingOwner() || isVerifiedAdmin();
+      allow create: if isValidImageUpload() && ((isEmailVerified() && hasIncomingOwner()) || isVerifiedAdmin());
+      allow update: if isValidImageUpload() && ((isEmailVerified() && isExistingOwner() && hasIncomingOwner()) || isVerifiedAdmin());
+      allow delete: if (isEmailVerified() && isExistingOwner()) || isVerifiedAdmin();
     }
 
-    // Product images (strictly scoped to uploader ownerId or verified admin)
+    // Product images (strictly scoped to email-verified uploader ownerId or verified admin)
     match /products/{allPaths=**} {
       allow read: if true;
-      allow create: if isValidImageUpload() && (hasIncomingOwner() || isVerifiedAdmin());
-      allow update: if isValidImageUpload() && ((isExistingOwner() && hasIncomingOwner()) || isVerifiedAdmin());
-      allow delete: if isExistingOwner() || isVerifiedAdmin();
+      allow create: if isValidImageUpload() && ((isEmailVerified() && hasIncomingOwner()) || isVerifiedAdmin());
+      allow update: if isValidImageUpload() && ((isEmailVerified() && isExistingOwner() && hasIncomingOwner()) || isVerifiedAdmin());
+      allow delete: if (isEmailVerified() && isExistingOwner()) || isVerifiedAdmin();
     }
 
     match /categories/{allPaths=**} {
@@ -60,10 +64,10 @@ service firebase.storage {
       allow delete: if isVerifiedAdmin();
     }
 
-    // Professional registration avatar (allows pending PRO-* registration create, owner/admin updates & deletes)
+    // Professional registration avatar (allows pending PRO-* registration create, owner/admin creates, updates & deletes)
     match /professionals/{profId}/{allPaths=**} {
       allow read: if true;
-      allow create: if profId.matches('^PRO-[0-9]+$') && isValidImageUpload();
+      allow create: if isValidImageUpload() && (profId.matches('^PRO-[0-9]+$') || isVerifiedAdmin());
       allow update: if isValidImageUpload() && ((isExistingOwner() && hasIncomingOwner()) || isVerifiedAdmin());
       allow delete: if isExistingOwner() || isVerifiedAdmin();
     }
@@ -87,7 +91,7 @@ service firebase.storage {
     }
 
     // Used marketplace images (strictly scoped to seller ownerId or verified admin)
-    match /used/{fileName} {
+    match /used/{allPaths=**} {
       allow read: if true;
       allow create: if isValidImageUpload() && (hasIncomingOwner() || isVerifiedAdmin());
       allow update: if isValidImageUpload() && ((isExistingOwner() && hasIncomingOwner()) || isVerifiedAdmin());
@@ -95,6 +99,12 @@ service firebase.storage {
     }
 
     match /app-images/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isVerifiedAdmin() && isValidImageUpload();
+      allow delete: if isVerifiedAdmin();
+    }
+
+    match /admin-sections/{allPaths=**} {
       allow read: if true;
       allow create, update: if isVerifiedAdmin() && isValidImageUpload();
       allow delete: if isVerifiedAdmin();

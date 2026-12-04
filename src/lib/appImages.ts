@@ -9,8 +9,9 @@ import {
   onSnapshot,
   setDoc,
 } from 'firebase/firestore'
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage'
+import { deleteObject, getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage'
 import { auth, db, storage, logFirestoreError, OperationType } from '@/lib/firebase'
+import { validateImageFileSignature } from '@/lib/upload-security'
 
 export type AppImageGroupId =
   | 'home'
@@ -618,19 +619,118 @@ export function resolveSlotPrimaryImage(
   return primary?.url || fallbackUrl || '/assets/yafa-mountains.jpg'
 }
 
+export const TARGET_MIN_IMAGE_BYTES = 150 * 1024
+export const TARGET_MAX_IMAGE_BYTES = 300 * 1024
+
+export function translateFirebaseStorageError(err: any): string {
+  const code = String(err?.code || '')
+  const msg = String(err?.message || '')
+  if (code === 'storage/unauthorized' || msg.includes('storage/unauthorized')) {
+    return 'غير مصرح برفع أو حذف الصور في Firebase Storage. تأكد من تسجيل الدخول بحساب المدير المعتمد.'
+  }
+  if (code === 'storage/unauthenticated' || msg.includes('storage/unauthenticated')) {
+    return 'انتهت جلسة المصادقة في Firebase. يرجى إعادة تسجيل الدخول بحساب المدير.'
+  }
+  if (code === 'storage/canceled') {
+    return 'تم إلغاء رفع الصورة أو انتهت مهلة الاتصال.'
+  }
+  if (code === 'storage/retry-limit-exceeded' || code === 'storage/network-failed') {
+    return 'انقطع الاتصال بالإنترنت أثناء الرفع. تحقق من الشبكة وحاول مرة أخرى.'
+  }
+  if (code === 'storage/quota-exceeded') {
+    return 'تم بلوغ الحد الأقصى لمساحة التخزين في Firebase Storage.'
+  }
+  if (msg) return msg
+  return 'تعذر إتمام عملية الصورة في Firebase Storage.'
+}
+
+function encodeCanvasBlob(canvas: HTMLCanvasElement, mime: string, quality: number): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (res) => {
+        if (res) return resolve(res)
+        canvas.toBlob(
+          (fb) => (fb ? resolve(fb) : reject(new Error('تعذر ضغط الصورة'))),
+          'image/jpeg',
+          quality,
+        )
+      },
+      mime,
+      quality,
+    )
+  })
+}
+
 /**
- * Compress & resize image client-side cleanly before Firebase Storage upload
+ * Compress a canvas iteratively to target 150KB–300KB while preserving crisp clarity.
+ */
+export async function compressCanvasToTargetRange(
+  sourceCanvas: HTMLCanvasElement,
+  minBytes = TARGET_MIN_IMAGE_BYTES,
+  maxBytes = TARGET_MAX_IMAGE_BYTES,
+): Promise<{ blob: Blob; ext: string }> {
+  let workingCanvas = sourceCanvas
+  const qualities = [0.86, 0.76, 0.66, 0.56, 0.46]
+  let bestBlob: Blob | null = null
+
+  for (const q of qualities) {
+    const candidate = await encodeCanvasBlob(workingCanvas, 'image/webp', q)
+    bestBlob = candidate
+    if (candidate.size <= maxBytes) {
+      // If source compressed under minBytes cleanly and q < 0.92, try slightly higher quality without exceeding maxBytes
+      if (candidate.size < minBytes && q < 0.88) {
+        const sharper = await encodeCanvasBlob(workingCanvas, 'image/webp', 0.92)
+        if (sharper.size <= maxBytes) {
+          bestBlob = sharper
+        }
+      }
+      break
+    }
+  }
+
+  // If image has high detail and still exceeds maxBytes, gently scale down dimensions while keeping sharpness
+  let scaleStep = 0
+  while (bestBlob && bestBlob.size > maxBytes && scaleStep < 3) {
+    scaleStep += 1
+    const factor = scaleStep === 1 ? 0.8 : scaleStep === 2 ? 0.65 : 0.52
+    const nextW = Math.max(420, Math.round(sourceCanvas.width * factor))
+    const nextH = Math.max(240, Math.round(sourceCanvas.height * factor))
+    const resized = document.createElement('canvas')
+    resized.width = nextW
+    resized.height = nextH
+    const rCtx = resized.getContext('2d')
+    if (!rCtx) break
+    rCtx.imageSmoothingEnabled = true
+    rCtx.imageSmoothingQuality = 'high'
+    rCtx.drawImage(sourceCanvas, 0, 0, nextW, nextH)
+    workingCanvas = resized
+
+    for (const q of [0.78, 0.66, 0.54, 0.44]) {
+      const candidate = await encodeCanvasBlob(workingCanvas, 'image/webp', q)
+      bestBlob = candidate
+      if (candidate.size <= maxBytes) break
+    }
+  }
+
+  if (!bestBlob) {
+    throw new Error('تعذر توليد الصورة المضغوطة.')
+  }
+
+  const ext = bestBlob.type.includes('png') ? 'png' : bestBlob.type.includes('jpeg') ? 'jpg' : 'webp'
+  return { blob: bestBlob, ext }
+}
+
+/**
+ * Compress & resize image client-side cleanly targeting 150KB–300KB before Firebase Storage upload.
  */
 export async function compressImageFileToBlob(
   file: File,
-  maxDimension = 1600,
-  quality = 0.84,
+  maxDimension = 1280,
+  _quality = 0.82,
 ): Promise<{ blob: Blob; ext: string; dataUrlFallback?: string }> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('يرجى اختيار ملف صورة صالح (JPG, PNG, WebP).')
-  }
-  if (file.size > 15 * 1024 * 1024) {
-    throw new Error('حجم الصورة يتجاوز الحد الأقصى المسموح (15MB).')
+  const sigCheck = await validateImageFileSignature(file, 15 * 1024 * 1024)
+  if (!sigCheck.valid) {
+    throw new Error(sigCheck.error)
   }
 
   if (typeof document === 'undefined') {
@@ -650,41 +750,21 @@ export async function compressImageFileToBlob(
       bitmap.close()
       return { blob: file, ext: 'jpg' }
     }
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(bitmap, 0, 0, width, height)
     bitmap.close()
 
-    const usePng = file.type === 'image/png'
-    const mime = usePng ? 'image/png' : 'image/webp'
-    const ext = usePng ? 'png' : 'webp'
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (res) => {
-          if (res) resolve(res)
-          else {
-            canvas.toBlob(
-              (fb) => (fb ? resolve(fb) : reject(new Error('تعذر ضغط الصورة'))),
-              'image/jpeg',
-              quality,
-            )
-          }
-        },
-        mime,
-        quality,
-      )
-    })
-
-    return {
-      blob,
-      ext: blob.type.includes('png') ? 'png' : blob.type.includes('jpeg') ? 'jpg' : ext,
-      dataUrlFallback: canvas.toDataURL(blob.type || 'image/webp', quality),
-    }
+    const compressed = await compressCanvasToTargetRange(canvas, TARGET_MIN_IMAGE_BYTES, TARGET_MAX_IMAGE_BYTES)
+    return compressed
   } catch {
     return { blob: file, ext: file.type.includes('png') ? 'png' : 'jpg' }
   }
 }
 
 /**
- * Verify Firebase Auth user has actual Admin permission (Custom Claim admin==true, verified admin email, OR admins/{uid} document)
+ * Strictly verify current Firebase Auth user has Admin permission
+ * (verified admin email, Custom Claim admin==true, OR admins/{uid} document).
  */
 export async function verifyFirebaseAdminAuthority(forceRefresh = false): Promise<{
   isAdmin: boolean
@@ -709,12 +789,16 @@ export async function verifyFirebaseAdminAuthority(forceRefresh = false): Promis
       uid: null,
       email: null,
       emailVerified: false,
-      reason: 'يجب تسجيل الدخول بحساب المدير المعتمد عبر Firebase Authentication.',
+      reason: 'يتطلب تنفيذ هذه العملية تسجيل الدخول بحساب المدير العام المعتمد في Firebase.',
     }
   }
 
   const email = (user.email || '').toLowerCase()
   const emailVerified = Boolean(user.emailVerified)
+
+  if (emailVerified && AUTHORIZED_ADMIN_EMAILS.has(email)) {
+    return { isAdmin: true, hasCustomClaim: false, uid: user.uid, email, emailVerified }
+  }
 
   try {
     const tokenResult = await user.getIdTokenResult(forceRefresh)
@@ -722,11 +806,7 @@ export async function verifyFirebaseAdminAuthority(forceRefresh = false): Promis
       return { isAdmin: true, hasCustomClaim: true, uid: user.uid, email, emailVerified }
     }
   } catch {
-    // proceed to verified email and Firestore RBAC checks
-  }
-
-  if (AUTHORIZED_ADMIN_EMAILS.has(email)) {
-    return { isAdmin: true, hasCustomClaim: false, uid: user.uid, email, emailVerified }
+    // proceed to Firestore RBAC check
   }
 
   try {
@@ -735,25 +815,15 @@ export async function verifyFirebaseAdminAuthority(forceRefresh = false): Promis
       return { isAdmin: true, hasCustomClaim: false, uid: user.uid, email, emailVerified }
     }
   } catch {
-    // ignore read error and evaluate remaining checks
-  }
-
-  if (AUTHORIZED_ADMIN_EMAILS.has(email) && !emailVerified) {
-    return {
-      isAdmin: false,
-      uid: user.uid,
-      email,
-      emailVerified,
-      reason: 'بريد المدير مسجل ولكن لم يتم تأكيد البريد الإلكتروني في Firebase (emailVerified) أو ربط سجل admins/{uid}.',
-    }
+    // ignore read error
   }
 
   return {
     isAdmin: false,
     uid: user.uid,
-    email,
+    email: user.email || null,
     emailVerified,
-    reason: 'غير مصرح: هذا الحساب لا يملك صلاحية مدير النظام في Firebase.',
+    reason: 'غير مصرح: هذا الحساب لا يملك صلاحية المدير العام.',
   }
 }
 
@@ -836,6 +906,108 @@ export async function recordAdminAuditFirestore(params: {
 }
 
 /**
+ * Shared resumable upload helper for slow/mobile networks with inactivity watchdog & Arabic diagnostics.
+ */
+export async function uploadAdminStorageFile(
+  blob: Blob,
+  storagePath: string,
+  onProgress?: (percent: number) => void,
+  customMeta: Record<string, string> = {},
+): Promise<{ url: string; storagePath: string }> {
+  const check = await verifyFirebaseAdminAuthority()
+  if (!check.isAdmin || !check.uid) {
+    throw new Error(check.reason || 'غير مصرح برفع الصور إلى Firebase Storage.')
+  }
+  const adminUid = check.uid
+
+  const cleanPath = storagePath.replace(/^\/+/, '')
+  const storageRef = ref(storage, cleanPath)
+  const contentType =
+    blob.type && blob.type.startsWith('image/')
+      ? blob.type
+      : cleanPath.endsWith('.png')
+        ? 'image/png'
+        : cleanPath.endsWith('.jpg') || cleanPath.endsWith('.jpeg')
+          ? 'image/jpeg'
+          : 'image/webp'
+
+  return new Promise((resolve, reject) => {
+    const uploadTask = uploadBytesResumable(storageRef, blob, {
+      contentType,
+      customMetadata: {
+        ownerId: adminUid,
+        uploadedBy: adminUid,
+        ...customMeta,
+      },
+    })
+
+    let settled = false
+    let lastBytes = -1
+    let stallTimer: ReturnType<typeof setTimeout> | null = null
+    let hardTimer: ReturnType<typeof setTimeout> | null = null
+
+    const clearTimers = () => {
+      if (stallTimer) clearTimeout(stallTimer)
+      if (hardTimer) clearTimeout(hardTimer)
+    }
+
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer)
+      stallTimer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        uploadTask.cancel()
+        clearTimers()
+        reject(new Error('انقطع أو توقف تقدم رفع الصورة لمدة طويلة. تحقق من شبكة الإنترنت وحاول مجدداً.'))
+      }, 45000)
+    }
+
+    resetStallTimer()
+    hardTimer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      uploadTask.cancel()
+      clearTimers()
+      reject(new Error('استغرقت عملية الرفع وقتاً أطول من الحد الأقصى. يرجى المحاولة مرة أخرى.'))
+    }, 120000)
+
+    uploadTask.on(
+      'state_changed',
+      (snapshot) => {
+        if (snapshot.bytesTransferred > lastBytes) {
+          lastBytes = snapshot.bytesTransferred
+          resetStallTimer()
+        }
+        const progress = Math.min(
+          99,
+          Math.max(1, Math.round((snapshot.bytesTransferred / Math.max(1, snapshot.totalBytes)) * 100)),
+        )
+        if (onProgress) onProgress(progress)
+      },
+      (error) => {
+        if (settled) return
+        settled = true
+        clearTimers()
+        reject(new Error(translateFirebaseStorageError(error)))
+      },
+      async () => {
+        if (settled) return
+        clearTimers()
+        try {
+          const url = await getDownloadURL(uploadTask.snapshot.ref)
+          settled = true
+          if (onProgress) onProgress(100)
+          resolve({ url, storagePath: cleanPath })
+        } catch (err: any) {
+          settled = true
+          reject(new Error(translateFirebaseStorageError(err)))
+        }
+      },
+    )
+  })
+}
+
+/**
  * Upload an image File/Blob to Firebase Storage under app-images/{slotId}/...
  * Requires active Admin Firebase Auth session.
  */
@@ -843,26 +1015,11 @@ export async function uploadAppImageToStorage(
   blob: Blob,
   slotId: string,
   fileExt = 'webp',
+  onProgress?: (percent: number) => void,
 ): Promise<{ url: string; storagePath: string }> {
-  const check = await verifyFirebaseAdminAuthority()
-  if (!check.isAdmin) {
-    throw new Error(check.reason || 'غير مصرح برفع الصور إلى Firebase Storage.')
-  }
-
   const safeSlot = slotId.replace(/[^a-zA-Z0-9_-]/g, '_')
   const storagePath = `app-images/${safeSlot}/${Date.now()}.${fileExt}`
-  const storageRef = ref(storage, storagePath)
-  const contentType = blob.type || (fileExt === 'png' ? 'image/png' : fileExt === 'jpg' ? 'image/jpeg' : 'image/webp')
-
-  const snap = await uploadBytes(storageRef, blob, {
-    contentType,
-    customMetadata: {
-      uploadedBy: check.uid || 'admin',
-      slotId: safeSlot,
-    },
-  })
-  const url = await getDownloadURL(snap.ref)
-  return { url, storagePath }
+  return uploadAdminStorageFile(blob, storagePath, onProgress, { slotId: safeSlot })
 }
 
 /**
@@ -873,26 +1030,158 @@ export async function uploadAdminEntityImageToStorage(
   entityFolder: 'establishments' | 'products' | 'categories',
   entityId: string,
   fileExt = 'webp',
+  onProgress?: (percent: number) => void,
 ): Promise<{ url: string; storagePath: string }> {
-  const check = await verifyFirebaseAdminAuthority()
-  if (!check.isAdmin) {
-    throw new Error(check.reason || 'غير مصرح برفع الصور.')
-  }
   const safeId = entityId.replace(/[^a-zA-Z0-9_-]/g, '_') || 'item'
   const storagePath = `${entityFolder}/${safeId}/${Date.now()}.${fileExt}`
-  const storageRef = ref(storage, storagePath)
-  const contentType = blob.type || (fileExt === 'png' ? 'image/png' : fileExt === 'jpg' ? 'image/jpeg' : 'image/webp')
-
-  const snap = await uploadBytes(storageRef, blob, {
-    contentType,
-    customMetadata: {
-      uploadedBy: check.uid || 'admin',
-      entityFolder,
-      entityId: safeId,
-    },
+  return uploadAdminStorageFile(blob, storagePath, onProgress, {
+    entityFolder,
+    entityId: safeId,
   })
-  const url = await getDownloadURL(snap.ref)
-  return { url, storagePath }
+}
+
+const KNOWN_STORAGE_PREFIXES = [
+  'app-images/',
+  'establishments/',
+  'products/',
+  'categories/',
+  'advertisements/',
+  'brand/',
+  'remittance/',
+  'used/',
+  'professionals/',
+  'admin-sections/',
+]
+
+/**
+ * Extract Firebase Storage object path from a download URL or storagePath string.
+ * Returns null for local static assets (/assets, /icons), data:, or blob: URLs.
+ */
+export function extractStoragePathFromUrl(urlOrPath?: string | null): string | null {
+  if (!urlOrPath || typeof urlOrPath !== 'string') return null
+  const trimmed = urlOrPath.trim()
+  if (!trimmed || trimmed.startsWith('/') || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+    return null
+  }
+  if (KNOWN_STORAGE_PREFIXES.some((prefix) => trimmed.startsWith(prefix))) {
+    return trimmed
+  }
+  if (trimmed.startsWith('gs://')) {
+    const withoutScheme = trimmed.slice(5)
+    const slashIdx = withoutScheme.indexOf('/')
+    return slashIdx > 0 ? withoutScheme.slice(slashIdx + 1) : null
+  }
+  try {
+    const parsed = new URL(trimmed)
+    if (
+      parsed.hostname.includes('firebasestorage.googleapis.com') ||
+      parsed.hostname.includes('firebasestorage.app')
+    ) {
+      const oIdx = parsed.pathname.indexOf('/o/')
+      if (oIdx !== -1) {
+        return decodeURIComponent(parsed.pathname.slice(oIdx + 3))
+      }
+    }
+  } catch {
+    // ignore invalid URLs
+  }
+  return null
+}
+
+function entryMatchesTarget(val: unknown, targetPath: string, targetUrl?: string): boolean {
+  if (typeof val !== 'string' || !val) return false
+  if (targetUrl && val === targetUrl) return true
+  const extracted = extractStoragePathFromUrl(val)
+  return Boolean(extracted && extracted === targetPath)
+}
+
+function scanValueForStorageRef(val: unknown, targetPath: string, targetUrl?: string): boolean {
+  if (!val) return false
+  if (typeof val === 'string') return entryMatchesTarget(val, targetPath, targetUrl)
+  if (Array.isArray(val)) return val.some((item) => scanValueForStorageRef(item, targetPath, targetUrl))
+  if (typeof val === 'object') {
+    return Object.values(val as Record<string, unknown>).some((child) =>
+      scanValueForStorageRef(child, targetPath, targetUrl),
+    )
+  }
+  return false
+}
+
+/**
+ * Verify across Firestore collections & settings documents whether a Storage file is still referenced.
+ * Conservatively returns `true` if a read error occurs so no active image is ever deleted by mistake.
+ */
+export async function isStoragePathReferencedInFirestore(
+  targetPath: string,
+  targetUrl?: string,
+  exclude?: { appImageSlotId?: string; collection?: string; docId?: string },
+): Promise<boolean> {
+  try {
+    const appSnap = await getDocs(collection(db, 'appImages'))
+    for (const d of appSnap.docs) {
+      if (exclude?.appImageSlotId === d.id && exclude?.collection === 'appImages') continue
+      if (scanValueForStorageRef(d.data(), targetPath, targetUrl)) return true
+    }
+
+    const collsToCheck = ['establishments', 'products', 'categories', 'advertisements', 'usedAds', 'professionals']
+    for (const collName of collsToCheck) {
+      const snap = await getDocs(collection(db, collName))
+      for (const d of snap.docs) {
+        if (exclude?.collection === collName && exclude?.docId === d.id) continue
+        if (scanValueForStorageRef(d.data(), targetPath, targetUrl)) return true
+      }
+    }
+
+    const settingDocs = ['carousel', 'activityImages', 'remittanceHero', 'appearance', 'section_promotions', 'section_media', 'section_settings']
+    for (const sid of settingDocs) {
+      if (exclude?.collection === 'settings' && exclude?.docId === sid) continue
+      const sSnap = await getDoc(doc(db, 'settings', sid))
+      if (sSnap.exists() && scanValueForStorageRef(sSnap.data(), targetPath, targetUrl)) {
+        return true
+      }
+    }
+
+    return false
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Safely delete an old Firebase Storage file ONLY AFTER new Firestore state succeeded
+ * AND confirming 0 remaining references exist across Firestore.
+ */
+export async function safeDeleteStorageObjectIfUnused(
+  urlOrPath?: string | null,
+  exclude?: { appImageSlotId?: string; collection?: string; docId?: string },
+): Promise<{ deleted: boolean; reason?: string }> {
+  const storagePath = extractStoragePathFromUrl(urlOrPath)
+  if (!storagePath) {
+    return { deleted: false, reason: 'not-storage-asset' }
+  }
+  const check = await verifyFirebaseAdminAuthority()
+  if (!check.isAdmin) {
+    return { deleted: false, reason: 'unauthorized' }
+  }
+
+  const stillReferenced = await isStoragePathReferencedInFirestore(
+    storagePath,
+    typeof urlOrPath === 'string' && urlOrPath.startsWith('http') ? urlOrPath : undefined,
+    exclude,
+  )
+  if (stillReferenced) {
+    return { deleted: false, reason: 'still-referenced' }
+  }
+
+  try {
+    await deleteObject(ref(storage, storagePath))
+    return { deleted: true }
+  } catch (err: any) {
+    if (err?.code === 'storage/object-not-found') {
+      return { deleted: true, reason: 'already-missing' }
+    }
+    return { deleted: false, reason: translateFirebaseStorageError(err) }
+  }
 }
 
 /**
@@ -915,6 +1204,35 @@ async function syncLegacyCompatibilityDocs(
       },
       { merge: true },
     ).catch((err) => logFirestoreError(err, OperationType.WRITE, 'settings/remittanceHero'))
+  }
+
+  if (slotId === 'home_carousel') {
+    const legacySlides = nextImages.map((img, idx) => ({
+      id: Number(String(img.id).replace(/\D/g, '').slice(-9)) || idx + 1,
+      title: img.label || 'يافع ون',
+      description: img.label || 'السوق الإلكتروني الشامل في يافع',
+      image: img.url,
+      route: img.route || '/visitor/stores',
+      active: img.active !== false,
+      order: img.order ?? idx + 1,
+      startsAt: img.startsAt || '',
+      endsAt: img.endsAt || '',
+    }))
+    await setDoc(
+      doc(db, 'settings', 'carousel'),
+      {
+        items: legacySlides,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true },
+    ).catch((err) => logFirestoreError(err, OperationType.WRITE, 'settings/carousel'))
+
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('yafa-carousel-published', JSON.stringify(legacySlides))
+        window.dispatchEvent(new Event('yafa-carousel-published'))
+      } catch {}
+    }
   }
 
   if (slotId.startsWith('activity_card_') && primaryUrl) {
@@ -1275,10 +1593,9 @@ export function useAppImages(): AppImagesRegistry {
               }
             }
           })
-          const next = { ...getLocalAppImagesRegistry(), ...cloudRegistry }
-          setRegistry(next)
+          setRegistry(cloudRegistry)
           try {
-            window.localStorage.setItem(APP_IMAGES_CACHE_KEY, JSON.stringify(next))
+            window.localStorage.setItem(APP_IMAGES_CACHE_KEY, JSON.stringify(cloudRegistry))
           } catch {}
         },
         (err) => {
@@ -1301,7 +1618,10 @@ export function useAppImages(): AppImagesRegistry {
               }
             }
           })
-          setRegistry((prev) => ({ ...prev, ...cloudRegistry }))
+          setRegistry(cloudRegistry)
+          try {
+            window.localStorage.setItem(APP_IMAGES_CACHE_KEY, JSON.stringify(cloudRegistry))
+          } catch {}
         })
         .catch(() => {})
     }

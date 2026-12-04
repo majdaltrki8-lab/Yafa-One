@@ -1,6 +1,6 @@
 'use client'
 
-import { ChangeEvent, DragEvent, FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, ComponentType, DragEvent, FormEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowDown, ArrowUp, BarChart3, Bell, Box, Building2, Calculator, Car, Check, ChevronDown, ChevronLeft, CircleDollarSign,
   CalendarDays, ClipboardList, Clock, Crown, Download, Droplets, Eye, EyeOff, FileSpreadsheet, FileText, Flame, Fuel, Gift, GlassWater,
@@ -9,29 +9,85 @@ import {
   ShoppingBag, ShoppingCart, SlidersHorizontal, Sparkles, Stethoscope, Store, Tag, Trash2, Truck, Upload,
   UserRound, UsersRound, Utensils, Wifi, WifiOff, Wrench, X, Palette
 } from "lucide-react";
-import AppearanceManager from "@/components/admin/AppearanceManager";
-import AppImageManager from "@/components/admin/AppImageManager";
 import { auth, db, storage, logFirestoreError, OperationType } from "@/lib/firebase";
+import { validateImageFileSignature } from "@/lib/upload-security";
+import {
+  type Role,
+  type AdminWorkspaceProps,
+  type Product,
+  type OwnerProduct,
+  type CarouselAd,
+  type ExchangeRateData,
+  type AdminRecordItem,
+  green,
+  hero,
+  market,
+  storeImage,
+  carImage,
+  carouselStorageKey,
+  activityImageStorageKey,
+  activityBannerStorageKey,
+  exchangeRateStorageKey,
+  ownerProductsStorageKey,
+  ownerSectionsStorageKey,
+  safeStorage,
+  safeSession,
+  useAppAppearance,
+  loadOwnerProducts,
+  saveOwnerProducts,
+  getApiUrl,
+  readApiJson,
+  clearServerAndFirebaseSession,
+  defaultCarouselAds,
+  loadPublishedAds,
+  loadActivityImages,
+  loadActivityBanners,
+  homeActivities,
+  DEFAULT_EXCHANGE_RATES,
+  normalizeApprovedRateDoc,
+  isValidApprovedRateDoc,
+  loadExchangeRates,
+  normalizeAppPath,
+  route,
+  toastMessage,
+  Button,
+  Brand,
+  TopBar,
+  Stat,
+  Modal,
+  downloadReport,
+  loadAdminCities,
+  loadAdminSectionData,
+  saveAdminSectionData,
+  recordAdminAudit,
+  ADMIN_SECTION_KEYS,
+} from "@/lib/legacy-shared";
 import {
   useAppImages,
   resolveSlotPrimaryImage,
   resolveSlotImages,
   compressImageFileToBlob,
-  recordAdminAuditFirestore,
   useHomeActivities,
   verifyFirebaseAdminAuthority,
   syncAdminFirestoreIdentity,
+  type AppImageEntry,
 } from "@/lib/appImages";
 import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  sendEmailVerification,
   sendPasswordResetEmail,
+  updateProfile,
+  updatePassword,
+  verifyBeforeUpdateEmail,
+  updateEmail,
   signOut,
   GoogleAuthProvider,
   signInWithPopup,
   onAuthStateChanged,
   setPersistence,
   browserLocalPersistence,
+  type User as FirebaseUser,
 } from "firebase/auth";
 import {
   collection,
@@ -46,188 +102,14 @@ import {
   where,
 } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
-import {
-  getLocalAppearance,
-  setLocalAppearance,
-  applyAppearanceToDOM,
-  APPEARANCE_EVENT_NAME,
-  type AppAppearance,
-  defaultAppearance,
-} from "@/lib/appearance";
 
-function useAppAppearance() {
-  const [appearance, setAppearance] = useState<AppAppearance>(defaultAppearance);
+export { normalizeAppPath };
 
-  useEffect(() => {
-    const current = getLocalAppearance();
-    setAppearance(current);
-    applyAppearanceToDOM(current);
-
-    const onUpdate = (e: any) => {
-      const updated = e.detail || getLocalAppearance();
-      setAppearance(updated);
-      applyAppearanceToDOM(updated);
-    };
-
-    window.addEventListener(APPEARANCE_EVENT_NAME, onUpdate);
-
-    const ctrl = new AbortController();
-    const timeout = setTimeout(() => ctrl.abort(), 2500);
-
-    fetch("/api/appearance", { signal: ctrl.signal })
-      .then((res) => {
-        clearTimeout(timeout);
-        if (!res.ok) return null;
-        const ct = res.headers.get("content-type");
-        if (ct && ct.includes("application/json")) return res.json();
-        return null;
-      })
-      .then((data) => {
-        if (data?.success && data?.appearance) {
-          setAppearance(data.appearance);
-          applyAppearanceToDOM(data.appearance);
-        }
-      })
-      .catch(() => {
-        clearTimeout(timeout);
-      });
-
-    let unsubFirestore: (() => void) | null = null;
-    try {
-      unsubFirestore = onSnapshot(
-        doc(db, "settings", "appearance"),
-        (snap) => {
-          if (snap.exists()) {
-            const fbApp = snap.data() as AppAppearance;
-            if (fbApp && fbApp.colors) {
-              setAppearance(fbApp);
-              setLocalAppearance(fbApp);
-            }
-          }
-        },
-        () => {},
-      );
-    } catch {}
-
-    return () => {
-      window.removeEventListener(APPEARANCE_EVENT_NAME, onUpdate);
-      if (unsubFirestore) unsubFirestore();
-    };
-  }, []);
-
-  return appearance;
-}
-
-type Role = "owner" | "admin" | null;
-type Product = { id: number; name: string; price: number; stock: number; status: string; image?: string };
-type OwnerProduct = {
-  id: number; name: string; mainCategory: string; subCategory: string; description: string;
-  price: number; currency: "YER" | "SAR" | "USD"; stock: number; status: "منشور" | "مسودة";
-  images: string[];
-};
-type CarouselAd = {
-  id: number; title: string; description: string; image: string; route: string;
-  active: boolean; order: number; startsAt: string; endsAt: string;
-};
-type ExchangeRateData = {
-  rates: {
-    SAR: { buy: number; sell: number; prevBuy?: number; prevSell?: number };
-    USD: { buy: number; sell: number; prevBuy?: number; prevSell?: number };
-  };
-  source: string;
-  updatedAt: string;
-  adminName?: string;
-  autoUpdateEnabled?: boolean;
-  updateIntervalMinutes?: number;
-  approved?: boolean;
-  history?: Array<{ timestamp: string; adminName: string; source: string; summary: string }>;
-};
-
-const green = "#064b3d";
-const hero = "/assets/yafa-mountains.jpg";
-const market = "/assets/market.jpg";
-const storeImage = "/assets/store.jpg";
-const carImage = "/assets/car.jpg";
-const carouselStorageKey = "yafa-carousel-published";
-const activityImageStorageKey = "yafa-activity-images";
-const activityBannerStorageKey = "yafa-activity-banners";
-const exchangeRateStorageKey = "yafa-verified-exchange-rates";
-const ownerProductsStorageKey = "yafa-owner-products";
-const ownerSectionsStorageKey = "yafa-owner-sections";
-
-const memoryStorage = new Map<string, string>();
-const safeStorage = {
-  getItem(key: string): string | null {
-    try {
-      if (typeof window !== "undefined" && window.localStorage) {
-        return window.localStorage.getItem(key);
-      }
-    } catch {}
-    return memoryStorage.get(key) ?? null;
-  },
-  setItem(key: string, value: string): void {
-    try {
-      if (typeof window !== "undefined" && window.localStorage) {
-        window.localStorage.setItem(key, value);
-      }
-    } catch {}
-    memoryStorage.set(key, value);
-  },
-  removeItem(key: string): void {
-    try {
-      if (typeof window !== "undefined" && window.localStorage) {
-        window.localStorage.removeItem(key);
-      }
-    } catch {}
-    memoryStorage.delete(key);
-  },
-};
-
-const safeSession = {
-  getItem(key: string): string | null {
-    try {
-      if (typeof window !== "undefined" && window.sessionStorage) {
-        return window.sessionStorage.getItem(key);
-      }
-    } catch {}
-    return memoryStorage.get(`sess_${key}`) ?? null;
-  },
-  setItem(key: string, value: string): void {
-    try {
-      if (typeof window !== "undefined" && window.sessionStorage) {
-        window.sessionStorage.setItem(key, value);
-      }
-    } catch {}
-    memoryStorage.set(`sess_${key}`, value);
-  },
-  removeItem(key: string): void {
-    try {
-      if (typeof window !== "undefined" && window.sessionStorage) {
-        window.sessionStorage.removeItem(key);
-      }
-    } catch {}
-    memoryStorage.delete(`sess_${key}`);
-  },
-};
-
-function loadOwnerProducts(): OwnerProduct[] {
-  try { return JSON.parse(safeStorage.getItem(ownerProductsStorageKey) || "[]") as OwnerProduct[]; }
-  catch { return []; }
-}
-
-function saveOwnerProducts(products: OwnerProduct[]) {
-  try {
-    safeStorage.setItem(ownerProductsStorageKey, JSON.stringify(products));
-    if (typeof window !== "undefined") window.dispatchEvent(new Event("yafa-owner-products"));
-    return true;
-  } catch {
-    return false;
-  }
-}
+const IS_PUBLIC_APP_ONLY = process.env.NEXT_PUBLIC_PUBLIC_APP_ONLY === "1";
 
 async function optimizeOwnerImage(file: File) {
-  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) throw new Error("نوع الصورة غير مدعوم");
-  if (file.size > 8_000_000) throw new Error("حجم الصورة يتجاوز 8MB");
+  const sig = await validateImageFileSignature(file, 8_000_000);
+  if (!sig.valid) throw new Error(sig.error);
   try {
     const bitmap = await createImageBitmap(file);
     const scale = Math.min(1, 1400 / Math.max(bitmap.width, bitmap.height));
@@ -248,19 +130,18 @@ async function optimizeOwnerImage(file: File) {
 }
 
 async function uploadImageWithFallback(file: File, storagePath: string): Promise<{ url: string; cloud: boolean }> {
-  if (!file.type.startsWith("image/")) {
-    throw new Error("نوع الملف غير مدعوم، يرجى اختيار صورة صالحة");
-  }
-  if (file.size > 15_000_000) {
-    throw new Error("حجم الصورة يتجاوز الحد المسموح (15MB)");
+  const sig = await validateImageFileSignature(file, 15_000_000);
+  if (!sig.valid) {
+    throw new Error(sig.error);
   }
   if (auth.currentUser) {
     try {
       const compressedRes = await compressImageFileToBlob(file).catch(() => null);
       const uploadPayload: Blob = compressedRes?.blob || file;
-      const storageRef = ref(storage, storagePath);
+      const safeStoragePath = storagePath.replace(/[^a-zA-Z0-9/_.-]/g, "_");
+      const storageRef = ref(storage, safeStoragePath);
       const snap = await uploadBytes(storageRef, uploadPayload, {
-        contentType: uploadPayload.type || file.type || "image/webp",
+        contentType: uploadPayload.type || sig.detectedMime,
         customMetadata: { ownerId: auth.currentUser.uid },
       });
       const url = await getDownloadURL(snap.ref);
@@ -320,70 +201,267 @@ async function shareOrCopy(title: string, text: string, url: string) {
   toastMessage(`انسخ الرابط يدوياً: ${safeTarget}`);
 }
 
+function isValidEmailAddress(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
+}
+
 function getArabicAuthError(err: any): string {
   const code = err?.code || "";
   if (code === "auth/invalid-credential" || code === "auth/wrong-password" || code === "auth/user-not-found") {
-    return "بيانات الدخول غير صحيحة.";
+    return "البريد الإلكتروني أو كلمة المرور غير صحيحة.";
   }
-  if (code === "auth/email-already-in-use") return "هذا الحساب مسجل مسبقاً.";
+  if (code === "auth/email-already-in-use") return "هذا البريد الإلكتروني مسجل مسبقاً. يمكنك تسجيل الدخول أو استعادة كلمة المرور.";
   if (code === "auth/weak-password") return "كلمة المرور ضعيفة، استخدم 6 أحرف على الأقل.";
-  if (code === "auth/invalid-email") return "صيغة الحساب غير صالحة.";
-  if (code === "auth/too-many-requests") return "تم تجاوز عدد المحاولات المسموح. يرجى المحاولة لاحقاً.";
-  if (code === "auth/network-request-failed") return "تعذر الاتصال بخدمة المصادقة. تحقق من الإنترنت.";
+  if (code === "auth/invalid-email") return "صيغة البريد الإلكتروني غير صحيحة.";
+  if (code === "auth/requires-recent-login") {
+    return "يتطلب تنفيذ هذه العملية إعادة تسجيل الدخول مؤخراً للمتابعة.";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "خدمة المصادقة في Firebase غير مفعّلة (Email/Password). يرجى تفعيلها من لوحة تحكم Firebase.";
+  }
+  if (code === "auth/too-many-requests") return "تم تجاوز عدد المحاولات المسموح. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.";
+  if (code === "auth/network-request-failed") return "تعذر الاتصال بخدمة المصادقة. تحقق من اتصالك بالإنترنت.";
   return err?.message || "تعذر إتمام المصادقة.";
 }
 
-async function syncFirebaseBridgeClient(fbBridgeEmail?: string, fbBridgeSecret?: string) {
-  if (!fbBridgeEmail || !fbBridgeSecret) return null;
+async function finalizeVerifiedOwnerSession(
+  fbUser: FirebaseUser,
+  setRole: (role: Role) => void,
+  fallbackMeta?: {
+    name?: string;
+    phone?: string;
+    establishmentName?: string;
+    district?: string;
+    activity?: string;
+  },
+): Promise<{ establishmentId: string; email: string }> {
+  await fbUser.reload().catch(() => {});
+  const refreshed = auth.currentUser || fbUser;
+  const cleanEmail = (refreshed.email || "").trim().toLowerCase();
+
+  if (!cleanEmail || cleanEmail.endsWith("@phone.yafaone.app")) {
+    throw new Error("يرجى ربط الحساب ببريد إلكتروني حقيقي وتأكيده قبل الدخول.");
+  }
+  if (!refreshed.emailVerified) {
+    throw new Error("يجب تأكيد البريد الإلكتروني عبر رابط التفعيل قبل استخدام صلاحيات صاحب المنشأة.");
+  }
+
+  const idToken = await refreshed.getIdToken(true);
+  const safeNameFallback = (
+    fallbackMeta?.name ||
+    refreshed.displayName ||
+    safeStorage.getItem("yafa-draft-owner-name") ||
+    ""
+  ).trim();
+  const safePhoneFallback = (
+    fallbackMeta?.phone ||
+    safeStorage.getItem("yafa-owner-phone") ||
+    ""
+  ).trim();
+
+  const sessionRes = await fetch(getApiUrl("/api/session"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
+    credentials: "include",
+    body: JSON.stringify({
+      role: "owner",
+      email: cleanEmail,
+      firebaseIdToken: idToken,
+      name: safeNameFallback || undefined,
+      phone: safePhoneFallback || undefined,
+    }),
+  });
+  const sessionJson = await readApiJson(sessionRes);
+  if (!sessionRes.ok || !sessionJson?.success) {
+    throw new Error(sessionJson?.error || "تعذر التحقق من البريد الإلكتروني المؤكد على الخادم.");
+  }
+
+  let userDocData: Record<string, any> = {};
+  const userRef = doc(db, "users", refreshed.uid);
   try {
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      userDocData = userSnap.data() as Record<string, any>;
+    }
+  } catch {}
+
+  const resolvedName = (
+    safeNameFallback ||
+    userDocData.name ||
+    sessionJson.name ||
+    "صاحب منشأة"
+  ).trim();
+  const resolvedPhone = (
+    safePhoneFallback ||
+    userDocData.phoneNumber ||
+    sessionJson.phone ||
+    ""
+  ).trim();
+  const resolvedDistrict = (fallbackMeta?.district || userDocData.district || "لبعوس").trim();
+  const resolvedActivity = (fallbackMeta?.activity || userDocData.activity || "متجر تجاري").trim();
+  const resolvedEstTitle = (
+    fallbackMeta?.establishmentName ||
+    userDocData.establishmentName ||
+    safeStorage.getItem("yafa-draft-est-name") ||
+    `منشأة ${resolvedName}`
+  ).trim();
+
+  await setDoc(
+    userRef,
+    {
+      uid: refreshed.uid,
+      email: cleanEmail,
+      emailVerified: true,
+      name: resolvedName,
+      ...(resolvedPhone ? { phoneNumber: resolvedPhone } : {}),
+      role: "owner",
+      status: "active",
+      updatedAt: new Date().toISOString(),
+      ...(!userDocData.createdAt ? { createdAt: new Date().toISOString() } : {}),
+    },
+    { merge: true },
+  ).catch((err) => logFirestoreError(err, OperationType.WRITE, `users/${refreshed.uid}`));
+
+  let estId = "";
+  try {
+    const estSnap = await getDocs(query(collection(db, "establishments"), where("ownerId", "==", refreshed.uid)));
+    if (!estSnap.empty) {
+      const first = estSnap.docs[0];
+      const data = first.data() as any;
+      estId = first.id;
+      const storePhone = (data.phone || resolvedPhone || "").trim();
+      safeStorage.setItem("yafa-owner-est-id", estId);
+      safeStorage.setItem("yafa-draft-est-name", data.name || resolvedEstTitle);
+      if (storePhone) safeStorage.setItem("yafa-owner-phone", storePhone);
+      safeStorage.setItem("yafa-owner-profile", JSON.stringify({
+        id: first.id,
+        name: data.name || resolvedEstTitle,
+        ownerName: data.ownerName || resolvedName,
+        email: cleanEmail,
+        phone: storePhone,
+        district: data.district || resolvedDistrict,
+        activity: data.activity || data.category || resolvedActivity,
+        address: data.address || `يافع · ${data.district || resolvedDistrict}`,
+        description: data.description || data.name || resolvedEstTitle,
+        logo: data.logo || data.logoUrl || "",
+        coverImage: data.coverImage || "",
+        gallery: Array.isArray(data.gallery) ? data.gallery : [],
+      }));
+    }
+  } catch {}
+
+  if (!estId) {
+    estId = userDocData.establishmentId || `EST-${Date.now().toString().slice(-6)}`;
+    const nowIso = new Date().toISOString();
+    await setDoc(
+      doc(db, "establishments", estId),
+      {
+        id: estId,
+        name: resolvedEstTitle,
+        ownerId: refreshed.uid,
+        ownerName: resolvedName,
+        email: cleanEmail,
+        phone: resolvedPhone,
+        category: resolvedActivity,
+        activity: resolvedActivity,
+        district: resolvedDistrict,
+        address: `يافع · ${resolvedDistrict}`,
+        description: resolvedEstTitle,
+        approved: false,
+        active: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      { merge: true },
+    ).catch((err) => logFirestoreError(err, OperationType.WRITE, `establishments/${estId}`));
+
+    await setDoc(
+      userRef,
+      { establishmentId: estId, establishmentName: resolvedEstTitle },
+      { merge: true },
+    ).catch(() => {});
+
+    const newEst: AdminRecordItem = {
+      id: estId,
+      title: resolvedEstTitle,
+      detail: `${resolvedDistrict} · ${resolvedActivity} · المالك: ${resolvedName}`,
+      status: "قيد المراجعة",
+      date: new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(new Date()),
+    };
+    const existingList = loadAdminSectionData("establishments");
+    if (!existingList.some((item) => item.id === estId)) {
+      saveAdminSectionData("establishments", [newEst, ...existingList]);
+    }
+
+    safeStorage.setItem("yafa-owner-est-id", estId);
+    safeStorage.setItem("yafa-draft-est-name", resolvedEstTitle);
+    if (resolvedPhone) safeStorage.setItem("yafa-owner-phone", resolvedPhone);
+    safeStorage.setItem("yafa-owner-profile", JSON.stringify({
+      id: estId,
+      name: resolvedEstTitle,
+      ownerName: resolvedName,
+      email: cleanEmail,
+      district: resolvedDistrict,
+      activity: resolvedActivity,
+      address: `يافع · ${resolvedDistrict}`,
+      description: resolvedEstTitle,
+      phone: resolvedPhone,
+    }));
+  }
+
+  safeStorage.removeItem("yafa-visitor-auth");
+  safeStorage.setItem("yafa-role", "owner");
+  safeStorage.setItem("yafa-user-email", cleanEmail);
+  if (resolvedName) safeStorage.setItem("yafa-draft-owner-name", resolvedName);
+  if (resolvedPhone) safeStorage.setItem("yafa-owner-phone", resolvedPhone);
+  setRole("owner");
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("yafa-owner-verified", { detail: true }));
+  }
+  if (typeof document !== "undefined") {
+    document.cookie = "yafa-role=owner; path=/; max-age=2592000; SameSite=Lax";
+  }
+
+  return { establishmentId: estId, email: cleanEmail };
+}
+
+async function syncFirebaseBridgeStrict(
+  fbBridgeEmail?: string,
+  fbBridgeSecret?: string,
+): Promise<{ user: any; error?: string }> {
+  if (!fbBridgeEmail || !fbBridgeSecret) {
+    return { user: auth.currentUser, error: "بيانات الربط مع Firebase غير مكتملة." };
+  }
+  try {
+    await setPersistence(auth, browserLocalPersistence).catch(() => {});
     const cred = await signInWithEmailAndPassword(auth, fbBridgeEmail, fbBridgeSecret);
-    return cred.user;
+    return { user: cred.user };
   } catch (err: any) {
     const code = err?.code || "";
     if (code === "auth/user-not-found" || code === "auth/invalid-credential") {
       try {
         const created = await createUserWithEmailAndPassword(auth, fbBridgeEmail, fbBridgeSecret);
-        return created.user;
-      } catch {
-        return auth.currentUser;
+        return { user: created.user };
+      } catch (createErr: any) {
+        return {
+          user: auth.currentUser,
+          error: getArabicAuthError(createErr),
+        };
       }
     }
-    return auth.currentUser;
+    return {
+      user: auth.currentUser,
+      error: getArabicAuthError(err),
+    };
   }
 }
 
-async function clearServerAndFirebaseSession() {
-  try {
-    await fetch("/api/session", { method: "DELETE", credentials: "include" });
-  } catch {}
-  try {
-    if (auth.currentUser) await signOut(auth);
-  } catch {}
+async function syncFirebaseBridgeClient(fbBridgeEmail?: string, fbBridgeSecret?: string) {
+  const res = await syncFirebaseBridgeStrict(fbBridgeEmail, fbBridgeSecret);
+  return res.user;
 }
 
-const defaultCarouselAds: CarouselAd[] = [
-  { id: 1, title: "يافع ون", description: "يافع ون", image: "/assets/yafa-banner-clean.jpg", route: "/visitor/stores", active: true, order: 1, startsAt: "", endsAt: "" },
-  { id: 2, title: "عروض المواد الغذائية والسوبرماركت", description: "احتياجات البيت من متاجر يافع", image: "/assets/carousel/marketplace.jpg", route: "/visitor/groceries", active: true, order: 2, startsAt: "", endsAt: "" },
-  { id: 3, title: "محلات مواد البناء والألمنيوم", description: "مواد وخدمات موثوقة لمشروعك", image: "/assets/carousel/services.jpg", route: "/visitor/building", active: true, order: 3, startsAt: "", endsAt: "" },
-  { id: 4, title: "محطات الوقود والخدمات", description: "الأسعار والمواقع داخل يافع", image: "/assets/carousel/fuel-services.jpg", route: "/visitor/fuel", active: true, order: 6, startsAt: "", endsAt: "" },
-  { id: 5, title: "السيارات والعقارات وحراج المستعمل", description: "بيع وشراء داخل يافع", image: "/assets/carousel/cars-property.jpg", route: "/visitor/vehicles", active: true, order: 4, startsAt: "", endsAt: "" },
-  { id: 6, title: "شارك واربح", description: "برنامج الإحالة والمكافآت", image: "/assets/carousel/share-rewards.jpg", route: "/visitor/share", active: true, order: 5, startsAt: "", endsAt: "" },
-];
 
-const safeAdRoutes = [
-  ["المتاجر", "/visitor/stores"], ["الغذاء والبقالة", "/visitor/groceries"], ["مواد البناء", "/visitor/building"],
-  ["الألمنيوم والزجاج", "/visitor/aluminum"], ["الخدمات", "/visitor/services"], ["الوقود", "/visitor/fuel"],
-  ["السيارات والعقارات", "/visitor/vehicles"], ["السوق المستعمل", "/visitor/used"], ["شارك واربح", "/visitor/share"],
-] as const;
-
-function loadPublishedAds() {
-  try {
-    const saved = safeStorage.getItem(carouselStorageKey);
-    return saved ? JSON.parse(saved) as CarouselAd[] : defaultCarouselAds;
-  } catch {
-    return defaultCarouselAds;
-  }
-}
 
 function usePublishedAds() {
   const [ads, setAds] = useState<CarouselAd[]>(defaultCarouselAds);
@@ -415,10 +493,7 @@ function usePublishedAds() {
   return ads;
 }
 
-function loadActivityImages() {
-  try { return JSON.parse(safeStorage.getItem(activityImageStorageKey) || "{}") as Record<string, string>; }
-  catch { return {}; }
-}
+
 
 function useActivityImages() {
   const [images, setImages] = useState<Record<string, string>>({});
@@ -450,10 +525,7 @@ function useActivityImages() {
   return images;
 }
 
-function loadActivityBanners() {
-  try { return JSON.parse(safeStorage.getItem(activityBannerStorageKey) || "{}") as Record<string, string>; }
-  catch { return {}; }
-}
+
 
 function useActivityBanners() {
   const [images, setImages] = useState<Record<string, string>>({});
@@ -485,77 +557,7 @@ function useActivityBanners() {
   return images;
 }
 
-const DEFAULT_EXCHANGE_RATES: ExchangeRateData = {
-  rates: {
-    SAR: { buy: 411, sell: 413, prevBuy: 410, prevSell: 412 },
-    USD: { buy: 1568, sell: 1579, prevBuy: 1565, prevSell: 1575 },
-  },
-  source: 'سوق عدن المالي - جنوب اليمن (معتمد رسمياً)',
-  updatedAt: '2026-01-01T00:00:00.000Z',
-  adminName: 'المدير العام ماجد التركي',
-  autoUpdateEnabled: false,
-  history: [],
-};
 
-function normalizeRateUpdatedAt(val: any): string {
-  if (!val) return "";
-  try {
-    if (typeof val === "string") {
-      const d = new Date(val);
-      return Number.isNaN(d.getTime()) ? "" : d.toISOString();
-    }
-    if (typeof val?.toDate === "function") {
-      const d = val.toDate();
-      return Number.isNaN(d.getTime()) ? "" : d.toISOString();
-    }
-    if (typeof val?.seconds === "number") {
-      const d = new Date(val.seconds * 1000);
-      return Number.isNaN(d.getTime()) ? "" : d.toISOString();
-    }
-  } catch {}
-  return "";
-}
-
-function normalizeApprovedRateDoc(data: any): ExchangeRateData | null {
-  if (!data || typeof data !== "object") return null;
-  if (data.approved !== true) return null;
-  const sarBuy = Number(data?.rates?.SAR?.buy);
-  const sarSell = Number(data?.rates?.SAR?.sell);
-  const usdBuy = Number(data?.rates?.USD?.buy);
-  const usdSell = Number(data?.rates?.USD?.sell);
-  const updatedAt = normalizeRateUpdatedAt(data.updatedAt);
-  if (
-    !updatedAt ||
-    updatedAt === "2026-01-01T00:00:00.000Z" ||
-    ![sarBuy, sarSell, usdBuy, usdSell].every((value) => Number.isFinite(value) && value > 0)
-  ) {
-    return null;
-  }
-  return {
-    ...data,
-    rates: {
-      SAR: {
-        buy: sarBuy,
-        sell: sarSell,
-        prevBuy: Number.isFinite(Number(data?.rates?.SAR?.prevBuy)) ? Number(data.rates.SAR.prevBuy) : sarBuy,
-        prevSell: Number.isFinite(Number(data?.rates?.SAR?.prevSell)) ? Number(data.rates.SAR.prevSell) : sarSell,
-      },
-      USD: {
-        buy: usdBuy,
-        sell: usdSell,
-        prevBuy: Number.isFinite(Number(data?.rates?.USD?.prevBuy)) ? Number(data.rates.USD.prevBuy) : usdBuy,
-        prevSell: Number.isFinite(Number(data?.rates?.USD?.prevSell)) ? Number(data.rates.USD.prevSell) : usdSell,
-      },
-    },
-    source: typeof data.source === "string" && data.source.trim() ? data.source.trim() : "الإدارة — Firebase",
-    updatedAt,
-    approved: true,
-  };
-}
-
-function isValidApprovedRateDoc(data: any): data is ExchangeRateData {
-  return normalizeApprovedRateDoc(data) !== null;
-}
 
 function formatRateTimestamp(updatedAt?: string, dateStyle: "short" | "medium" = "short"): string {
   if (!updatedAt) return "غير متاح";
@@ -568,209 +570,7 @@ function formatRateTimestamp(updatedAt?: string, dateStyle: "short" | "medium" =
   }
 }
 
-function getApiUrl(path: string): string {
-  if (typeof window === "undefined") return path;
-  const proto = window.location.protocol;
-  if (proto === "capacitor:" || proto === "file:") {
-    return `https://ais-dev-wyfhgmprvy5tciy3ynscos-623825382652.europe-west1.run.app${path}`;
-  }
-  return path;
-}
 
-function loadExchangeRates(): ExchangeRateData | null {
-  const defaultAdenRates: ExchangeRateData = {
-    rates: {
-      SAR: { buy: 411, sell: 413, prevBuy: 410, prevSell: 412 },
-      USD: { buy: 1568, sell: 1579, prevBuy: 1565, prevSell: 1575 },
-    },
-    source: "سوق عدن المالي - معتمد رسمياً",
-    updatedAt: new Date().toISOString(),
-    adminName: "المدير العام ماجد التركي",
-    autoUpdateEnabled: true,
-    updateIntervalMinutes: 60,
-    approved: true,
-    history: [],
-  };
-
-  if (typeof window === "undefined") return defaultAdenRates;
-  try {
-    const raw = safeStorage.getItem(exchangeRateStorageKey);
-    if (!raw) return defaultAdenRates;
-    const parsed = JSON.parse(raw);
-    return normalizeApprovedRateDoc(parsed) || defaultAdenRates;
-  } catch {
-    return defaultAdenRates;
-  }
-}
-
-export function normalizeAppPath(raw: string): string {
-  if (!raw) return "/";
-  let clean = raw.trim();
-
-  try {
-    if (clean.startsWith("http://") || clean.startsWith("https://") || clean.startsWith("capacitor://")) {
-      const u = new URL(clean);
-      clean = u.pathname + u.search + u.hash;
-    }
-  } catch {}
-
-  if (clean.includes("#")) {
-    const hashPart = clean.substring(clean.indexOf("#") + 1);
-    if (hashPart.startsWith("/")) {
-      clean = hashPart;
-    }
-  }
-
-  const qIdx = clean.indexOf("?");
-  let pathPart = qIdx !== -1 ? clean.substring(0, qIdx) : clean;
-
-  if (pathPart === "/index.html" || pathPart === "index.html" || pathPart === "") {
-    pathPart = "/";
-  }
-
-  if (!pathPart.startsWith("/")) {
-    pathPart = "/" + pathPart;
-  }
-
-  pathPart = pathPart.replace(/\/+/g, "/");
-
-  if (pathPart.length > 1 && pathPart.endsWith("/")) {
-    pathPart = pathPart.slice(0, -1);
-  }
-
-  return pathPart;
-}
-
-const route = (path: string) => {
-  if (typeof window === "undefined") return;
-  if (!path) return;
-
-  if (
-    path.startsWith("tel:") ||
-    path.startsWith("mailto:") ||
-    path.startsWith("whatsapp:") ||
-    path.startsWith("https://wa.me") ||
-    path.startsWith("http://") ||
-    path.startsWith("https://")
-  ) {
-    try {
-      window.open(path, "_blank");
-    } catch {
-      window.location.href = path;
-    }
-    return;
-  }
-
-  const clean = normalizeAppPath(path);
-  const qIdx = path.indexOf("?");
-  const target = qIdx !== -1 ? clean + path.substring(qIdx) : clean;
-
-  try {
-    window.history.pushState({}, "", target);
-  } catch {
-    window.location.hash = target;
-  }
-  window.dispatchEvent(new PopStateEvent("popstate"));
-  window.scrollTo({ top: 0, behavior: "smooth" });
-};
-
-const toastMessage = (message: string) => window.dispatchEvent(new CustomEvent("yafa-toast", { detail: message }));
-
-function Button({ children, onClick, kind = "primary", type = "button", disabled = false, className = "", style }: {
-  children: React.ReactNode; onClick?: () => void; kind?: "primary" | "gold" | "outline" | "ghost" | "danger";
-  type?: "button" | "submit"; disabled?: boolean; className?: string; style?: React.CSSProperties;
-}) {
-  return <button style={style} className={`btn btn-${kind} ${className}`} onClick={onClick} type={type} disabled={disabled}>{children}</button>;
-}
-
-function Brand({ compact = false, portal }: { compact?: boolean; portal?: "visitor" | "owner" | "admin" }) {
-  const handleClick = () => {
-    if (portal === "owner") route("/owner/dashboard");
-    else if (portal === "admin") route("/admin/dashboard");
-    else route("/visitor/home");
-  };
-  const appearance = useAppAppearance();
-  const appImages = useAppImages();
-  const customBrandLogo = resolveSlotPrimaryImage(appImages, "brand_logo", "");
-  const customSplashIcon = resolveSlotPrimaryImage(appImages, "splash_icon", "");
-  const effectiveBrandIcon =
-    customBrandLogo && customBrandLogo !== "/icons/icon-512.png"
-      ? customBrandLogo
-      : customSplashIcon && customSplashIcon !== "/icons/icon-512.png"
-        ? customSplashIcon
-        : appearance.brand?.appIconUrl && appearance.brand.appIconUrl !== "/icons/icon-512.png"
-          ? appearance.brand.appIconUrl
-          : "";
-  const logoText = appearance.brand?.logoText || "يافع ون";
-  const tagline = appearance.brand?.platformTagline || "سوق يافع الإلكتروني";
-  const parts = logoText.split(" ");
-  const main = parts[0] || "يافع";
-  const suffix = parts.slice(1).join(" ") || "ون";
-
-  return <div className={`brand ${compact ? "brand-compact" : ""}`} onClick={handleClick} role="button" tabIndex={0}>
-    <div className="brand-mark" aria-hidden="true">
-      {effectiveBrandIcon ? (
-        <img
-          src={effectiveBrandIcon}
-          alt=""
-          style={{ width: 26, height: 26, borderRadius: 6, objectFit: "cover" }}
-          onError={(e) => { e.currentTarget.style.display = "none"; }}
-        />
-      ) : (
-        <><span>▲</span><span>▲</span><i /></>
-      )}
-    </div>
-    <strong>{main} <em>{suffix}</em></strong>
-    {!compact && <small>{tagline}</small>}
-  </div>;
-}
-
-function TopBar({ back, admin = false, portal }: { back?: string; admin?: boolean; portal?: "visitor" | "owner" | "admin" }) {
-  const [currentRole, setCurrentRole] = useState<Role>(null);
-  useEffect(() => {
-    setCurrentRole((safeStorage.getItem("yafa-role") as Role) || null);
-  }, []);
-  const effectivePortal = portal || (admin ? "admin" : currentRole === "owner" ? "owner" : "visitor");
-
-  const handleBack = () => {
-    if (back) {
-      route(back);
-    } else if (effectivePortal === "owner") {
-      route("/owner/dashboard");
-    } else if (effectivePortal === "admin") {
-      route("/admin/dashboard");
-    } else {
-      route("/visitor/home");
-    }
-  };
-
-  return <header className="topbar">
-    <button className="icon-button" aria-label={back ? "رجوع" : "القائمة"} onClick={handleBack}>
-      {back ? <ChevronLeft /> : <Menu />}
-    </button>
-    <Brand compact portal={effectivePortal} />
-    <div className="top-actions">
-      <button
-        className="icon-button"
-        aria-label="الإشعارات"
-        onClick={() => route(effectivePortal === "admin" ? "/admin/notifications" : effectivePortal === "owner" ? "/owner/reports" : "/visitor/notifications")}
-      >
-        <Bell />
-      </button>
-      <button
-        className="icon-button"
-        aria-label="الحساب"
-        onClick={() => {
-          if (effectivePortal === "owner") route("/owner/setup");
-          else if (effectivePortal === "admin") route("/admin/roles");
-          else route("/auth/visitor-login");
-        }}
-      >
-        <UserRound />
-      </button>
-    </div>
-  </header>;
-}
 
 function ScenicHero({ title, subtitle, icon, image, activity = false, slotId }: { title: string; subtitle: string; icon?: React.ReactNode; image?: string; activity?: boolean; slotId?: string }) {
   const appearance = useAppAppearance();
@@ -844,16 +644,21 @@ function Entry() {
   </main>;
 }
 
-function formatYemeniSubmitPhone(raw: string): string {
-  const ascii = raw
+function sanitizeYemeniLocalPhone(raw: string): string {
+  const ascii = String(raw || "")
     .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
     .replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)));
-  const cleaned = ascii.replace(/[\s\-()]/g, "");
-  if (!cleaned) return "";
-  if (cleaned.startsWith("+967")) return cleaned;
-  if (cleaned.startsWith("00967")) return `+967${cleaned.slice(5)}`;
-  if (cleaned.startsWith("967") && cleaned.length >= 12) return `+${cleaned}`;
-  const local = cleaned.startsWith("0") ? cleaned.slice(1) : cleaned;
+  let digits = ascii.replace(/[^\d]/g, "");
+  while (digits.startsWith("00") && digits.length > 9) digits = digits.slice(2);
+  while (digits.startsWith("967") && digits.length > 9) digits = digits.slice(3);
+  if (digits.startsWith("0") && digits.length > 9) digits = digits.slice(1);
+  if (digits.startsWith("0")) digits = digits.slice(1);
+  return digits.slice(0, 9);
+}
+
+function formatYemeniSubmitPhone(raw: string): string {
+  const local = sanitizeYemeniLocalPhone(raw);
+  if (!/^7[01378]\d{7}$/.test(local)) return "";
   return `+967${local}`;
 }
 
@@ -909,8 +714,9 @@ function YafaPhonePrefixInput({
         type="tel"
         inputMode="tel"
         dir="ltr"
+        maxLength={14}
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => onChange(sanitizeYemeniLocalPhone(e.target.value))}
         placeholder={placeholder}
         autoComplete={autoComplete}
         required={required}
@@ -960,30 +766,57 @@ function YafaPasswordField({
 }
 
 function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role) => void }) {
-  // Admin fields
+  // Admin & Owner shared email state
   const [email, setEmail] = useState("");
-  // Owner Phone+Password fields
-  const [ownerMode, setOwnerMode] = useState<"login" | "reset">("login");
+  // Owner Firebase Email/Password + Legacy Phone Link state
+  const [ownerMode, setOwnerMode] = useState<"login" | "reset" | "verify" | "legacy">("login");
+  const [ownerEmail, setOwnerEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
-  const [otp, setOtp] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [newPassword, setNewPassword] = useState("");
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [loading, setLoading] = useState(false);
   const [resetLoading, setResetLoading] = useState(false);
+  const [resendLoading, setResendLoading] = useState(false);
   const [error, setError] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
   const [returnUrl, setReturnUrl] = useState<string | null>(null);
-  const [activeOwnerPhone, setActiveOwnerPhone] = useState("");
+  const [activeOwnerEmail, setActiveOwnerEmail] = useState("");
   const [activeAdminEmail, setActiveAdminEmail] = useState("");
   const [rememberAdmin, setRememberAdmin] = useState(true);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
 
   useEffect(() => {
     let cancelled = false;
     if (typeof window !== "undefined") {
       setReturnUrl(new URLSearchParams(window.location.search).get("return"));
-      if (kind === "owner" && safeStorage.getItem("yafa-role") === "owner") {
-        setActiveOwnerPhone(safeStorage.getItem("yafa-owner-phone") || "حساب صاحب المنشأة");
+      if (kind === "owner") {
+        const currentUser = auth.currentUser;
+        const currentEmail = (currentUser?.email || "").toLowerCase();
+        if (
+          currentUser &&
+          currentUser.emailVerified &&
+          !currentEmail.endsWith("@phone.yafaone.app") &&
+          safeStorage.getItem("yafa-role") === "owner"
+        ) {
+          setActiveOwnerEmail(currentEmail || safeStorage.getItem("yafa-user-email") || "حساب صاحب المنشأة");
+        } else if (
+          currentUser &&
+          !currentUser.emailVerified &&
+          currentEmail &&
+          !currentEmail.endsWith("@phone.yafaone.app") &&
+          safeStorage.getItem("yafa-role") !== "admin"
+        ) {
+          setOwnerEmail(currentEmail);
+          setOwnerMode("verify");
+          setInfoMsg("بريدك الإلكتروني بانتظار التفعيل. افتح رابط التفعيل المرسل إلى بريدك ثم اضغط «تحقق الآن».");
+        }
       }
       if (kind === "admin") {
         verifyFirebaseAdminAuthority().then((res) => {
@@ -999,7 +832,7 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
   }, [kind]);
 
   const completeAdminLogin = async (verifiedEmail: string, firebaseIdToken: string) => {
-    const res = await fetch("/api/session", {
+    const res = await fetch(getApiUrl("/api/session"), {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
       credentials: "include",
@@ -1010,7 +843,7 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
         firebaseIdToken,
       }),
     });
-    const json = await res.json().catch(() => null);
+    const json = await readApiJson(res);
     if (!res.ok || !json?.success) {
       throw new Error(json?.error || "فشل التحقق من صلاحية الإدارة على الخادم.");
     }
@@ -1103,124 +936,183 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
 
   const submitOwnerLogin = async (e: FormEvent) => {
     e.preventDefault();
-    const formattedPhone = formatYemeniSubmitPhone(phone);
-    if (!formattedPhone || password.length < 6) {
-      return setError("أدخل رقم الجوال اليمني وكلمة المرور (6 أحرف على الأقل).");
+    const cleanEmail = ownerEmail.trim().toLowerCase();
+    if (!isValidEmailAddress(cleanEmail)) {
+      return setError("أدخل بريداً إلكترونياً صحيحاً.");
+    }
+    if (password.length < 6) {
+      return setError("كلمة المرور يجب أن تتكون من 6 أحرف على الأقل.");
     }
     setError("");
     setInfoMsg("");
     setLoading(true);
     try {
-      const res = await fetch("/api/auth/phone-login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
-        credentials: "include",
-        body: JSON.stringify({ role: "owner", phone: formattedPhone, password }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.success) {
-        return setError(json?.error || "تعذر تسجيل الدخول. تحقق من رقم الجوال وكلمة المرور.");
+      await setPersistence(auth, browserLocalPersistence).catch(() => {});
+      const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      await cred.user.reload().catch(() => {});
+      const currentUser = auth.currentUser || cred.user;
+
+      if (!currentUser.emailVerified) {
+        setRole(null);
+        safeStorage.removeItem("yafa-role");
+        setOwnerMode("verify");
+        setError("لم يتم تأكيد بريدك الإلكتروني بعد. يجب فتح رابط التحقق المرسل إلى بريدك قبل الدخول إلى لوحة المنشأة.");
+        return;
       }
 
-      const fbUser = await syncFirebaseBridgeClient(json.fbBridgeEmail, json.fbBridgeSecret);
-      if (fbUser) {
-        try {
-          const estSnap = await getDocs(query(collection(db, "establishments"), where("ownerId", "==", fbUser.uid)));
-          if (!estSnap.empty) {
-            const first = estSnap.docs[0];
-            const data = first.data() as any;
-            safeStorage.setItem("yafa-owner-est-id", first.id);
-            safeStorage.setItem("yafa-draft-est-name", data.name || "");
-            safeStorage.setItem("yafa-owner-profile", JSON.stringify({
-              id: first.id,
-              name: data.name || "",
-              ownerName: data.ownerName || json.user?.name || "",
-              phone: data.phone || json.user?.phone || "",
-              district: data.district || "لبعوس",
-              address: data.address || "",
-              description: data.description || "",
-              logo: data.logo || data.logoUrl || "",
-              coverImage: data.coverImage || "",
-              gallery: Array.isArray(data.gallery) ? data.gallery : [],
-            }));
-          }
-        } catch {}
-      }
-
-      safeStorage.removeItem("yafa-visitor-auth");
-      setRole("owner");
-      safeStorage.setItem("yafa-role", "owner");
-      safeStorage.setItem("yafa-owner-phone", json.user?.phone || formattedPhone);
-      if (json.user?.name) safeStorage.setItem("yafa-draft-owner-name", json.user.name);
-      if (typeof document !== "undefined") {
-        document.cookie = "yafa-role=owner; path=/; max-age=2592000; SameSite=Lax";
-      }
+      await finalizeVerifiedOwnerSession(currentUser, setRole);
       toastMessage("تم تسجيل الدخول بنجاح إلى بوابة المنشأة");
       const destination = returnUrl && returnUrl.startsWith("/owner/") ? returnUrl : "/owner/dashboard";
       route(destination);
     } catch (err: any) {
-      setError(err?.message || "تعذر الاتصال بالخادم.");
+      setError(getArabicAuthError(err));
     } finally {
       setLoading(false);
     }
   };
 
-  const sendOwnerResetOtp = async () => {
-    const formattedPhone = formatYemeniSubmitPhone(phone);
-    if (!formattedPhone) return setError("أدخل رقم الجوال اليمني أولاً.");
+  const handleOwnerResendVerification = async () => {
+    if (!auth.currentUser) {
+      return setError("يرجى تسجيل الدخول بالبريد الإلكتروني وكلمة المرور أولاً لإعادة إرسال رابط التحقق.");
+    }
+    if (resendCooldown > 0) return;
     setError("");
     setInfoMsg("");
-    setResetLoading(true);
+    setResendLoading(true);
     try {
-      const res = await fetch("/api/auth/otp/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
-        credentials: "include",
-        body: JSON.stringify({ role: "owner", phone: formattedPhone, purpose: "reset" }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.success) {
-        return setError(json?.error || "تعذر إرسال رمز واتساب OTP.");
-      }
-      setOtpSent(true);
-      setInfoMsg("تم إرسال رمز التحقق عبر واتساب إلى رقم جوالك.");
-      toastMessage("تم إرسال رمز التحقق عبر واتساب");
-    } catch {
-      setError("تعذر الاتصال بخادم التحقق.");
+      await sendEmailVerification(auth.currentUser);
+      setResendCooldown(60);
+      setInfoMsg("تم إعادة إرسال رابط التحقق إلى بريدك الإلكتروني. تحقق من البريد الوارد أو مجلد الرسائل غير المرغوب فيها (Spam).");
+      toastMessage("تم إرسال رابط التحقق إلى بريدك الإلكتروني");
+    } catch (err: any) {
+      setError(getArabicAuthError(err));
     } finally {
-      setResetLoading(false);
+      setResendLoading(false);
     }
   };
 
-  const submitOwnerReset = async (e: FormEvent) => {
-    e.preventDefault();
-    const formattedPhone = formatYemeniSubmitPhone(phone);
-    if (!formattedPhone || !otp.trim() || newPassword.length < 6) {
-      return setError("أدخل رقم الجوال، رمز التحقق من واتساب (6 أرقام)، وكلمة مرور جديدة (6 أحرف على الأقل).");
+  const handleOwnerCheckVerification = async () => {
+    if (!auth.currentUser) {
+      setOwnerMode("login");
+      return setError("انتهت الجلسة المؤقتة، يرجى تسجيل الدخول بالبريد الإلكتروني وكلمة المرور.");
     }
     setError("");
     setInfoMsg("");
     setLoading(true);
     try {
-      const res = await fetch("/api/auth/password-reset", {
+      await auth.currentUser.reload();
+      if (!auth.currentUser.emailVerified) {
+        return setError("لم يتم تأكيد البريد الإلكتروني بعد. افتح رابط التحقق في رسالتك ثم اضغط «تحقق الآن».");
+      }
+      await finalizeVerifiedOwnerSession(auth.currentUser, setRole);
+      toastMessage("تم تأكيد البريد الإلكتروني والدخول بنجاح");
+      const destination = returnUrl && returnUrl.startsWith("/owner/") ? returnUrl : "/owner/dashboard";
+      route(destination);
+    } catch (err: any) {
+      setError(getArabicAuthError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const submitOwnerReset = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = ownerEmail.trim().toLowerCase();
+    if (!isValidEmailAddress(cleanEmail)) {
+      return setError("أدخل البريد الإلكتروني المسجل لاستعادة كلمة المرور.");
+    }
+    setError("");
+    setInfoMsg("");
+    setResetLoading(true);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setInfoMsg("تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني. افتح الرابط لتعيين كلمة مرور جديدة ثم سجّل الدخول.");
+      toastMessage("تم إرسال رابط استعادة كلمة المرور إلى بريدك");
+    } catch (err: any) {
+      setError(getArabicAuthError(err));
+    } finally {
+      setResetLoading(false);
+    }
+  };
+
+  const submitOwnerLegacyLink = async (e: FormEvent) => {
+    e.preventDefault();
+    const formattedPhone = formatYemeniSubmitPhone(phone);
+    const cleanNewEmail = ownerEmail.trim().toLowerCase();
+    if (!formattedPhone) {
+      return setError("أدخل رقم الجوال اليمني المسجل سابقاً (9 أرقام يبدأ بـ 7).");
+    }
+    if (password.length < 6) {
+      return setError("أدخل كلمة المرور الحالية للحساب.");
+    }
+    if (!isValidEmailAddress(cleanNewEmail)) {
+      return setError("أدخل بريداً إلكترونياً حقيقياً وصحيحاً لربطه بحسابك.");
+    }
+    setError("");
+    setInfoMsg("");
+    setLoading(true);
+    try {
+      const res = await fetch(getApiUrl("/api/auth/phone-login"), {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
         credentials: "include",
-        body: JSON.stringify({ role: "owner", phone: formattedPhone, otpCode: otp.trim(), newPassword }),
+        body: JSON.stringify({ role: "owner", phone: formattedPhone, password }),
       });
-      const json = await res.json().catch(() => null);
+      const json = await readApiJson(res);
       if (!res.ok || !json?.success) {
-        return setError(json?.error || "فشل تحديث كلمة المرور.");
+        return setError(json?.error || "تعذر التحقق من بيانات الحساب القديم. تأكد من رقم الجوال وكلمة المرور.");
       }
+
+      const fbSync = await syncFirebaseBridgeStrict(json.fbBridgeEmail, json.fbBridgeSecret);
+      const fbUser = fbSync.user;
+      if (!fbUser) {
+        return setError(fbSync.error || "تعذر الوصول إلى سجل الحساب القديم في Firebase Authentication.");
+      }
+
+      try {
+        await updatePassword(fbUser, password);
+      } catch {}
+
+      try {
+        await verifyBeforeUpdateEmail(fbUser, cleanNewEmail);
+      } catch (emailErr: any) {
+        if (emailErr?.code === "auth/operation-not-allowed") {
+          await updateEmail(fbUser, cleanNewEmail);
+          await sendEmailVerification(fbUser);
+        } else {
+          throw emailErr;
+        }
+      }
+
+      await setDoc(
+        doc(db, "users", fbUser.uid),
+        {
+          uid: fbUser.uid,
+          email: cleanNewEmail,
+          pendingEmail: cleanNewEmail,
+          emailVerified: false,
+          name: json.user?.name || "صاحب منشأة",
+          phoneNumber: json.user?.phone || formattedPhone,
+          ...(json.user?.establishmentId ? { establishmentId: json.user.establishmentId } : {}),
+          ...(json.user?.establishmentName ? { establishmentName: json.user.establishmentName } : {}),
+          role: "owner",
+          status: "pending",
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true },
+      ).catch(() => {});
+
+      await clearServerAndFirebaseSession();
+      setRole(null);
+      safeStorage.removeItem("yafa-role");
       setOwnerMode("login");
-      setOtp("");
-      setOtpSent(false);
-      setNewPassword("");
       setPassword("");
-      setInfoMsg("تم تحديث كلمة المرور بنجاح. يمكنك تسجيل الدخول الآن بكلمة المرور الجديدة.");
-      toastMessage("تم تحديث كلمة المرور بنجاح");
-    } catch {
-      setError("تعذر الاتصال بالخادم.");
+      setInfoMsg(
+        `تم ربط حساب منشأتك وإرسال رابط التأكيد إلى ${cleanNewEmail}. افتح رابط التفعيل في بريدك الإلكتروني ثم سجّل الدخول بالبريد وكلمة المرور مع بقاء كافة بيانات منشأتك محفوظة.`,
+      );
+      toastMessage("تم إرسال رابط التأكيد لربط حسابك بالبريد الإلكتروني");
+    } catch (err: any) {
+      setError(getArabicAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -1229,9 +1121,11 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
   const handleOwnerLogout = async () => {
     await clearServerAndFirebaseSession();
     safeStorage.removeItem("yafa-role");
+    safeStorage.removeItem("yafa-user-email");
     safeStorage.removeItem("yafa-owner-phone");
     setRole(null);
-    setActiveOwnerPhone("");
+    setActiveOwnerEmail("");
+    setOwnerMode("login");
     toastMessage("تم تسجيل الخروج من حساب صاحب المنشأة");
   };
 
@@ -1263,7 +1157,7 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
                 if (auth.currentUser) {
                   const idToken = await auth.currentUser.getIdToken(true).catch(() => "");
                   if (idToken) {
-                    await fetch("/api/session", {
+                    await fetch(getApiUrl("/api/session"), {
                       method: "POST",
                       headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
                       credentials: "include",
@@ -1323,13 +1217,13 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
     </main>;
   }
 
-  if (activeOwnerPhone) {
+  if (activeOwnerEmail) {
     return (
       <YafaAuthScreenFrame title="دخول صاحب المنشأة" onBack={() => route("/")}>
         <div className="yafa-auth-form">
           <div className="alert success">
             <Check />
-            <span>جلسة صاحب المنشأة نشطة حالياً (<b dir="ltr">{activeOwnerPhone}</b>)</span>
+            <span>جلسة صاحب المنشأة نشطة ومؤكدة (<b dir="ltr">{activeOwnerEmail}</b>)</span>
           </div>
           <button
             type="button"
@@ -1351,14 +1245,22 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
     );
   }
 
+  const screenTitle =
+    ownerMode === "reset"
+      ? "استعادة كلمة المرور"
+      : ownerMode === "verify"
+        ? "تأكيد البريد الإلكتروني"
+        : ownerMode === "legacy"
+          ? "ربط الحساب القديم بالبريد"
+          : "دخول صاحب المنشأة";
+
   return (
     <YafaAuthScreenFrame
-      title={ownerMode === "login" ? "دخول صاحب المنشأة" : "استعادة كلمة المرور"}
+      title={screenTitle}
       onBack={() => {
-        if (ownerMode === "reset") {
+        if (ownerMode !== "login") {
           setError("");
           setInfoMsg("");
-          setOtpSent(false);
           setOwnerMode("login");
         } else {
           route("/");
@@ -1367,11 +1269,21 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
     >
       {error && <div className="alert error"><AlertTriangle />{error}</div>}
       {infoMsg && <div className="alert success"><Check />{infoMsg}</div>}
-      {ownerMode === "login" ? (
+
+      {ownerMode === "login" && (
         <form className="yafa-auth-form" onSubmit={submitOwnerLogin}>
           <label className="yafa-auth-label">
-            رقم الجوال
-            <YafaPhonePrefixInput value={phone} onChange={setPhone} />
+            البريد الإلكتروني
+            <input
+              className="yafa-auth-input"
+              type="email"
+              dir="ltr"
+              value={ownerEmail}
+              onChange={(e) => setOwnerEmail(e.target.value)}
+              placeholder="name@example.com"
+              autoComplete="email"
+              required
+            />
           </label>
           <label className="yafa-auth-label">
             كلمة المرور
@@ -1383,8 +1295,6 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
             onClick={() => {
               setError("");
               setInfoMsg("");
-              setOtp("");
-              setOtpSent(false);
               setOwnerMode("reset");
             }}
           >
@@ -1397,59 +1307,87 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
             <button type="button" className="yafa-auth-gold-link" onClick={() => route("/owner/signup")}>
               إنشاء حساب
             </button>
+            <button
+              type="button"
+              className="yafa-auth-gold-link"
+              onClick={() => {
+                setError("");
+                setInfoMsg("");
+                setOwnerMode("legacy");
+              }}
+            >
+              لديك حساب قديم برقم الجوال؟ اربطه بالبريد الإلكتروني
+            </button>
             <button type="button" className="yafa-auth-gold-link" onClick={() => route("/visitor/home")}>
               متابعة كزائر
             </button>
           </div>
         </form>
-      ) : (
-        <form className="yafa-auth-form" onSubmit={submitOwnerReset}>
-          <label className="yafa-auth-label">
-            رقم الجوال
-            <YafaPhonePrefixInput value={phone} onChange={setPhone} />
-          </label>
-          {!otpSent ? (
+      )}
+
+      {ownerMode === "verify" && (
+        <div className="yafa-auth-form">
+          <div className="alert">
+            <ShieldCheck />
+            <span>
+              يرجى تأكيد البريد الإلكتروني <b dir="ltr">{ownerEmail || auth.currentUser?.email}</b> عبر الضغط على رابط التفعيل المرسل إليك، ثم الضغط على «تحقق الآن» للدخول إلى لوحة المنشأة.
+            </span>
+          </div>
+          <button
+            type="button"
+            className="yafa-auth-primary-btn"
+            disabled={loading}
+            onClick={handleOwnerCheckVerification}
+          >
+            {loading ? <><span className="spinner" /> جارٍ التحقق...</> : "لقد قمت بتأكيد البريد الإلكتروني — تحقق الآن"}
+          </button>
+          <button
+            type="button"
+            className="yafa-auth-gold-link"
+            disabled={resendLoading || resendCooldown > 0}
+            onClick={handleOwnerResendVerification}
+          >
+            {resendLoading
+              ? "جارٍ الإرسال..."
+              : resendCooldown > 0
+                ? `إعادة إرسال رابط التحقق (${resendCooldown} ث)`
+                : "إعادة إرسال رابط التحقق"}
+          </button>
+          <div className="yafa-auth-links-stack">
             <button
               type="button"
-              className="yafa-auth-primary-btn"
-              disabled={resetLoading}
-              onClick={sendOwnerResetOtp}
+              className="yafa-auth-gold-link"
+              onClick={async () => {
+                await clearServerAndFirebaseSession();
+                setError("");
+                setInfoMsg("");
+                setOwnerMode("login");
+              }}
             >
-              {resetLoading ? <><span className="spinner" /> جارٍ الإرسال...</> : "إرسال رمز التحقق"}
+              العودة لتسجيل الدخول ببريد آخر
             </button>
-          ) : (
-            <>
-              <label className="yafa-auth-label">
-                رمز التحقق عبر واتساب
-                <input
-                  className="yafa-auth-input text-center tracking-[0.35em]"
-                  type="text"
-                  inputMode="numeric"
-                  dir="ltr"
-                  maxLength={6}
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value)}
-                  placeholder="••••••"
-                  required
-                />
-              </label>
-              <label className="yafa-auth-label">
-                كلمة المرور الجديدة
-                <YafaPasswordField value={newPassword} onChange={setNewPassword} minLength={6} autoComplete="new-password" />
-              </label>
-              <button type="submit" className="yafa-auth-primary-btn" disabled={loading}>
-                {loading ? <><span className="spinner" /> جارٍ التحديث...</> : "تحديث كلمة المرور"}
-              </button>
-              <button
-                type="button"
-                className="yafa-auth-gold-link"
-                disabled={resetLoading}
-                onClick={sendOwnerResetOtp}
-              >
-                {resetLoading ? "جارٍ الإرسال..." : "إعادة إرسال رمز التحقق"}
-              </button>
-            </>
-          )}
+          </div>
+        </div>
+      )}
+
+      {ownerMode === "reset" && (
+        <form className="yafa-auth-form" onSubmit={submitOwnerReset}>
+          <label className="yafa-auth-label">
+            البريد الإلكتروني المسجل
+            <input
+              className="yafa-auth-input"
+              type="email"
+              dir="ltr"
+              value={ownerEmail}
+              onChange={(e) => setOwnerEmail(e.target.value)}
+              placeholder="name@example.com"
+              autoComplete="email"
+              required
+            />
+          </label>
+          <button type="submit" className="yafa-auth-primary-btn" disabled={resetLoading}>
+            {resetLoading ? <><span className="spinner" /> جارٍ الإرسال...</> : "إرسال رابط استعادة كلمة المرور"}
+          </button>
           <div className="yafa-auth-links-stack">
             <button
               type="button"
@@ -1457,7 +1395,51 @@ function Auth({ kind, setRole }: { kind: "owner" | "admin"; setRole: (role: Role
               onClick={() => {
                 setError("");
                 setInfoMsg("");
-                setOtpSent(false);
+                setOwnerMode("login");
+              }}
+            >
+              العودة لتسجيل الدخول
+            </button>
+          </div>
+        </form>
+      )}
+
+      {ownerMode === "legacy" && (
+        <form className="yafa-auth-form" onSubmit={submitOwnerLegacyLink}>
+          <p style={{ margin: 0, fontSize: "13px", color: "#4d5e58", lineHeight: 1.6 }}>
+            إذا أنشأت حسابك سابقاً برقم الجوال، أدخل بياناتك القديمة مع بريدك الإلكتروني الجديد لربط حسابك مع الاحتفاظ بكامل بيانات منشأتك ومنتجاتك.
+          </p>
+          <label className="yafa-auth-label">
+            رقم الجوال السابق
+            <YafaPhonePrefixInput value={phone} onChange={setPhone} />
+          </label>
+          <label className="yafa-auth-label">
+            كلمة المرور الحالية
+            <YafaPasswordField value={password} onChange={setPassword} minLength={6} autoComplete="current-password" />
+          </label>
+          <label className="yafa-auth-label">
+            البريد الإلكتروني الجديد
+            <input
+              className="yafa-auth-input"
+              type="email"
+              dir="ltr"
+              value={ownerEmail}
+              onChange={(e) => setOwnerEmail(e.target.value)}
+              placeholder="name@example.com"
+              autoComplete="email"
+              required
+            />
+          </label>
+          <button type="submit" className="yafa-auth-primary-btn" disabled={loading}>
+            {loading ? <><span className="spinner" /> جارٍ ربط الحساب...</> : "ربط الحساب وإرسال رابط التحقق"}
+          </button>
+          <div className="yafa-auth-links-stack">
+            <button
+              type="button"
+              className="yafa-auth-gold-link"
+              onClick={() => {
+                setError("");
+                setInfoMsg("");
                 setOwnerMode("login");
               }}
             >
@@ -1506,13 +1488,13 @@ function VisitorLoginPrompt({ setRole }: { setRole: (role: Role) => void }) {
     setInfoMsg("");
     setOtpLoading(true);
     try {
-      const res = await fetch("/api/auth/otp/send", {
+      const res = await fetch(getApiUrl("/api/auth/otp/send"), {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
         credentials: "include",
         body: JSON.stringify({ role: "visitor", phone: formattedPhone, purpose }),
       });
-      const json = await res.json().catch(() => null);
+      const json = await readApiJson(res);
       if (!res.ok || !json?.success) {
         return setError(json?.error || "تعذر إرسال رمز واتساب OTP.");
       }
@@ -1538,13 +1520,13 @@ function VisitorLoginPrompt({ setRole }: { setRole: (role: Role) => void }) {
       }
       setLoading(true);
       try {
-        const res = await fetch("/api/auth/password-reset", {
+        const res = await fetch(getApiUrl("/api/auth/password-reset"), {
           method: "POST",
           headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
           credentials: "include",
           body: JSON.stringify({ role: "visitor", phone: formattedPhone, otpCode: otp.trim(), newPassword }),
         });
-        const json = await res.json().catch(() => null);
+        const json = await readApiJson(res);
         if (!res.ok || !json?.success) return setError(json?.error || "تعذر تحديث كلمة المرور.");
         setMode("login");
         setOtp("");
@@ -1573,13 +1555,13 @@ function VisitorLoginPrompt({ setRole }: { setRole: (role: Role) => void }) {
       const payload = mode === "register"
         ? { role: "visitor", name: name.trim(), phone: formattedPhone, password, otpCode: otp.trim() }
         : { role: "visitor", phone: formattedPhone, password };
-      const res = await fetch(endpoint, {
+      const res = await fetch(getApiUrl(endpoint), {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
         credentials: "include",
         body: JSON.stringify(payload),
       });
-      const json = await res.json().catch(() => null);
+      const json = await readApiJson(res);
       if (!res.ok || !json?.success) {
         return setError(json?.error || "تعذر إتمام العملية.");
       }
@@ -2011,7 +1993,8 @@ function VisitorHome() {
       fetch("/api/exchange-rates", { signal: ctrl.signal })
         .then((res) => {
           clearTimeout(tId);
-          if (!res.ok) throw new Error("Failed to fetch");
+          const ct = res.headers.get("content-type");
+          if (!res.ok || !ct || !ct.includes("application/json")) throw new Error("Failed to fetch");
           return res.json();
         })
         .then((json) => {
@@ -2388,25 +2371,7 @@ const activityIconMap: Record<string, any> = {
   Store,
 };
 
-const homeActivities = [
-  { id: "restaurants", name: "المطاعم والمقاهي", path: "/visitor/restaurants", Icon: Utensils, image: "/assets/activities/restaurants.jpg", banner: "/assets/activity-banners/restaurants.jpg" },
-  { id: "groceries", name: "التموينات والمواد الغذائية", path: "/visitor/groceries", Icon: ShoppingCart, image: "/assets/activities/groceries.jpg", banner: "/assets/activity-banners/groceries.jpg" },
-  { id: "fashion", name: "الملابس والأحذية", path: "/visitor/fashion", Icon: ShoppingBag, image: "/assets/activities/fashion.jpg", banner: "/assets/activity-banners/fashion.jpg" },
-  { id: "electronics", name: "الجوالات والإلكترونيات", path: "/visitor/electronics", Icon: Box, image: "/assets/activities/electronics.jpg", banner: "/assets/activity-banners/electronics.jpg" },
-  { id: "building", name: "مواد البناء", path: "/visitor/building", Icon: Building2, image: "/assets/activities/building.jpg", banner: "/assets/activity-banners/building.jpg" },
-  { id: "aluminum", name: "الألمنيوم والزجاج", path: "/visitor/aluminum", Icon: GlassWater, image: "/assets/activities/aluminum-glass.jpg", banner: "/assets/activity-banners/aluminum.jpg" },
-  { id: "furniture", name: "الأثاث والمفروشات", path: "/visitor/furniture", Icon: Home, image: "/assets/activities/furniture.jpg", banner: "/assets/activity-banners/furniture.jpg" },
-  { id: "cars", name: "السيارات", path: "/visitor/dealers", Icon: Car, image: "/assets/activities/cars.jpg", banner: "/assets/activity-banners/cars.jpg" },
-  { id: "property", name: "العقارات", path: "/visitor/property", Icon: Building2, image: "/assets/activities/property.jpg", banner: "/assets/activity-banners/property.jpg" },
-  { id: "health", name: "المستشفيات والمراكز الصحية", path: "/visitor/health", Icon: Stethoscope, image: "/assets/activities/health.jpg", banner: "/assets/activity-banners/health.jpg" },
-  { id: "pharmacies", name: "الصيدليات", path: "/visitor/pharmacies", Icon: Pill, image: "/assets/activities/pharmacy.jpg", banner: "/assets/activity-banners/pharmacies.jpg" },
-  { id: "fuel", name: "محطات الوقود والغاز", path: "/visitor/fuel", Icon: Fuel, image: "/assets/activities/fuel.jpg", banner: "/assets/activity-banners/fuel.jpg" },
-  { id: "offices", name: "مكاتب الخدمات", path: "/visitor/offices", Icon: FileText, image: "/assets/activities/offices.jpg", banner: "/assets/activity-banners/offices.jpg" },
-  { id: "maintenance", name: "الورش والصيانة", path: "/visitor/maintenance", Icon: Wrench, image: "/assets/activities/maintenance.jpg", banner: "/assets/activity-banners/maintenance.jpg" },
-  { id: "used", name: "حراج المستعمل", path: "/visitor/used", Icon: Package, image: "/assets/activities/used.jpg", banner: "/assets/activity-banners/used.jpg" },
-  { id: "exchange", name: "الصرافة والتحويلات", path: "/visitor/exchange", Icon: Landmark, image: "/assets/activities/exchange.jpg", banner: "/assets/activity-banners/exchange.jpg" },
-  { id: "professionals", name: "أصحاب المهن", path: "/visitor/professionals", Icon: Wrench, image: "/assets/aistudio/file_000000009dfc8210a5ae82f9f4fd9107_aff3db0e.png", banner: "/assets/activity-banners/maintenance.jpg" },
-] as const;
+
 
 const categoryActivityIds: Record<string, string> = {
   restaurants: "restaurants", groceries: "groceries", fashion: "fashion", electronics: "electronics",
@@ -2486,10 +2451,10 @@ function VisitorCarousel() {
           description: defaultCarouselAds[idx]?.description || "السوق الإلكتروني الشامل في يافع",
           image: img.url,
           route: img.route || defaultCarouselAds[idx]?.route || "/visitor/stores",
-          active: true,
+          active: img.active !== false,
           order: img.order || idx + 1,
-          startsAt: "",
-          endsAt: "",
+          startsAt: img.startsAt || "",
+          endsAt: img.endsAt || "",
         }));
     }
     return published;
@@ -4742,7 +4707,7 @@ function UsedMarketplace({ create = false }: { create?: boolean }) {
           <label>رقم التواصل *<input type="tel" required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="77xxxxxxx" /></label>
         </div>
         <label>الوصف *<textarea required value={description} onChange={(e) => setDescription(e.target.value)} /></label>
-        <label className="upload"><Upload /><b>إضافة صور</b><input type="file" accept="image/*" onChange={(e) => { const file = e.target.files?.[0]; if (file) { setImageFile(file); setPreview(URL.createObjectURL(file)); } }} /></label>
+        <label className="upload"><Upload /><b>إضافة صور</b><input type="file" accept="image/jpeg,image/png,image/webp" onChange={async (e) => { const file = e.target.files?.[0]; e.target.value = ""; if (!file) return; const sig = await validateImageFileSignature(file, 15_000_000); if (!sig.valid) return toastMessage(sig.error); setImageFile(file); setPreview(URL.createObjectURL(file)); }} /></label>
         {preview && <img className="upload-preview" src={preview} alt="معاينة صورة الإعلان" />}
         <Button type="submit" disabled={submitting}><Check /> {submitting ? "جارٍ الإرسال..." : "إرسال للمراجعة"}</Button>
       </form>
@@ -4805,9 +4770,7 @@ function UsedMarketplace({ create = false }: { create?: boolean }) {
   </VisitorShell>;
 }
 
-function Stat({ label, value, icon }: { label: string; value: string; icon?: React.ReactNode }) {
-  return <div className="stat">{icon}<span>{label}</span><strong>{value}</strong><small>مؤشر فعلي</small></div>;
-}
+
 
 const ownerNav = [
   ["الرئيسية", "/owner/dashboard", Home],
@@ -5910,2844 +5873,309 @@ function OwnerPreview() {
 
 function SignupFlow({ setRole }: { setRole: (r: Role) => void }) {
   const [ownerName, setOwnerName] = useState("");
+  const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
-  const [otp, setOtp] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpLoading, setOtpLoading] = useState(false);
+  const [verificationPending, setVerificationPending] = useState(false);
+  const [pendingEmail, setPendingEmail] = useState("");
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [resendLoading, setResendLoading] = useState(false);
+  const [checkingVerify, setCheckingVerify] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [infoMsg, setInfoMsg] = useState("");
 
   useEffect(() => {
     setOwnerName(safeStorage.getItem("yafa-draft-owner-name") || "");
+    const existing = auth.currentUser;
+    const existingEmail = (existing?.email || "").toLowerCase();
+    if (
+      existing &&
+      !existing.emailVerified &&
+      existingEmail &&
+      !existingEmail.endsWith("@phone.yafaone.app") &&
+      safeStorage.getItem("yafa-role") !== "admin"
+    ) {
+      setPendingEmail(existingEmail);
+      setEmail(existingEmail);
+      setVerificationPending(true);
+      setInfoMsg("تم إنشاء حسابك وإرسال رابط التحقق إلى بريدك الإلكتروني. فعّل البريد ثم اضغط زر المتابعة.");
+    }
   }, []);
 
-  const sendOwnerOtp = async () => {
-    const formattedPhone = formatYemeniSubmitPhone(phone);
-    if (!formattedPhone) return setError("أدخل رقم واتساب اليمني أولاً.");
-    setError("");
-    setInfoMsg("");
-    setOtpLoading(true);
-    try {
-      const res = await fetch("/api/auth/otp/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
-        credentials: "include",
-        body: JSON.stringify({ role: "owner", phone: formattedPhone, purpose: "register" }),
-      });
-      const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.success) {
-        return setError(json?.error || "تعذر إرسال رمز واتساب OTP.");
-      }
-      setOtpSent(true);
-      setInfoMsg("تم إرسال رمز التحقق إلى رقمك عبر واتساب.");
-      toastMessage("تم إرسال رمز التحقق عبر واتساب");
-    } catch {
-      setError("تعذر الاتصال بخادم التحقق.");
-    } finally {
-      setOtpLoading(false);
-    }
-  };
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
 
   const handleSignupSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    const oName = ownerName.trim();
+    const cleanEmail = email.trim().toLowerCase();
     const formattedPhone = formatYemeniSubmitPhone(phone);
-    if (!ownerName.trim() || !formattedPhone || password.length < 6 || !otp.trim()) {
-      return setError("يرجى إدخال الاسم الكامل ورقم واتساب وكلمة المرور وإكمال التحقق بالرمز.");
+
+    if (!oName || oName.length < 2) {
+      return setError("يرجى إدخال الاسم الكامل (حرفين على الأقل).");
     }
+    if (!isValidEmailAddress(cleanEmail)) {
+      return setError("يرجى إدخال بريد إلكتروني صحيح.");
+    }
+    if (!formattedPhone) {
+      return setError("أدخل رقم جوال / واتساب يمني صحيحاً للتواصل التجاري (9 أرقام يبدأ بـ 7).");
+    }
+    if (password.length < 6) {
+      return setError("كلمة المرور يجب أن تتكون من 6 أحرف أو أرقام على الأقل.");
+    }
+
     setError("");
     setInfoMsg("");
     setSubmitting(true);
     try {
-      const oName = ownerName.trim() || "صاحب المنشأة";
       const estTitle = safeStorage.getItem("yafa-draft-est-name")?.trim() || `منشأة ${oName}`;
       const district = "لبعوس";
       const activity = "متجر تجاري";
 
-      const regRes = await fetch("/api/auth/phone-register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
-        credentials: "include",
-        body: JSON.stringify({
-          role: "owner",
+      await setPersistence(auth, browserLocalPersistence).catch(() => {});
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      await updateProfile(cred.user, { displayName: oName }).catch(() => {});
+      await sendEmailVerification(cred.user);
+
+      await setDoc(
+        doc(db, "users", cred.user.uid),
+        {
+          uid: cred.user.uid,
+          email: cleanEmail,
+          emailVerified: false,
           name: oName,
-          phone: formattedPhone,
-          password,
-          otpCode: otp.trim(),
+          phoneNumber: formattedPhone,
           establishmentName: estTitle,
           district,
           activity,
-        }),
-      });
-      const regJson = await regRes.json().catch(() => null);
-      if (!regRes.ok || !regJson?.success) {
-        throw new Error(regJson?.error || "تعذر إنشاء حساب صاحب المنشأة.");
-      }
+          role: "owner",
+          status: "pending",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true },
+      ).catch((err) => logFirestoreError(err, OperationType.WRITE, `users/${cred.user.uid}`));
 
-      const normalizedPhone = regJson.user?.phone || formattedPhone;
-      const fbUser = await syncFirebaseBridgeClient(regJson.fbBridgeEmail, regJson.fbBridgeSecret);
-      const uid = fbUser?.uid || "";
-
-      if (uid) {
-        const userRef = doc(db, "users", uid);
-        const userSnap = await getDoc(userRef).catch(() => null);
-        if (!userSnap || !userSnap.exists()) {
-          await setDoc(userRef, {
-            uid,
-            name: oName,
-            phoneNumber: normalizedPhone,
-            role: "owner",
-            status: "active",
-            createdAt: new Date().toISOString(),
-          }).catch((err) => logFirestoreError(err, OperationType.WRITE, `users/${uid}`));
-        } else {
-          await setDoc(userRef, {
-            name: oName,
-            phoneNumber: normalizedPhone,
-          }, { merge: true }).catch((err) => logFirestoreError(err, OperationType.WRITE, `users/${uid}`));
-        }
-      }
-
-      const estId = regJson.user?.establishmentId || `EST-${Date.now().toString().slice(-5)}`;
-
-      const newEst: AdminRecordItem = {
-        id: estId,
-        title: estTitle,
-        detail: `${district} · ${activity} · المالك: ${oName}`,
-        status: "قيد المراجعة",
-        date: new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(new Date()),
-      };
-
-      const existing = loadAdminSectionData("establishments");
-      saveAdminSectionData("establishments", [newEst, ...existing]);
-
+      // Store non-sensitive commercial metadata only; NEVER store password or grant owner role before email verification
       safeStorage.removeItem("yafa-visitor-auth");
-      safeStorage.setItem("yafa-owner-est-id", estId);
-      safeStorage.setItem("yafa-owner-phone", normalizedPhone);
+      safeStorage.removeItem("yafa-role");
+      setRole(null);
       safeStorage.setItem("yafa-draft-owner-name", oName);
       safeStorage.setItem("yafa-draft-est-name", estTitle);
-      safeStorage.setItem("yafa-owner-profile", JSON.stringify({
-        id: estId,
-        name: estTitle,
-        ownerName: oName,
-        district,
-        activity,
-        address: `يافع · ${district}`,
-        description: estTitle,
-        phone: normalizedPhone,
-      }));
+      safeStorage.setItem("yafa-owner-phone", formattedPhone);
 
-      if (auth.currentUser) {
-        await setDoc(doc(db, "establishments", estId), {
-          id: estId,
-          name: estTitle,
-          ownerId: auth.currentUser.uid,
-          ownerName: oName,
-          phone: normalizedPhone,
-          category: activity,
-          activity,
-          district,
-          address: `يافع · ${district}`,
-          description: estTitle,
-          approved: false,
-          active: true,
-          createdAt: new Date().toISOString(),
-        }, { merge: true }).catch((err) => logFirestoreError(err, OperationType.WRITE, `establishments/${estId}`));
-      }
-
-      setRole("owner");
-      safeStorage.setItem("yafa-role", "owner");
-      if (typeof document !== "undefined") {
-        document.cookie = "yafa-role=owner; path=/; max-age=2592000; SameSite=Lax";
-      }
-
-      toastMessage("تم إنشاء حساب المنشأة بنجاح والانتقال للوحة التحكم");
-      route("/owner/dashboard");
+      setPendingEmail(cleanEmail);
+      setVerificationPending(true);
+      setResendCooldown(60);
+      setInfoMsg("تم إنشاء الحساب بنجاح وإرسال رابط التفعيل إلى بريدك الإلكتروني. افتح الرابط في بريدك ثم اضغط «تأكيد التفعيل والدخول الآن».");
+      toastMessage("تم إرسال رابط التحقق إلى بريدك الإلكتروني");
     } catch (err: any) {
-      setError(err?.message || "تعذر إتمام التسجيل.");
+      setError(getArabicAuthError(err));
     } finally {
       setSubmitting(false);
     }
   };
 
+  const handleResendEmailVerification = async () => {
+    if (!auth.currentUser) {
+      return setError("يرجى تسجيل الدخول بالبريد الإلكتروني وكلمة المرور لإعادة إرسال رابط التحقق.");
+    }
+    if (resendCooldown > 0) return;
+    setError("");
+    setInfoMsg("");
+    setResendLoading(true);
+    try {
+      await sendEmailVerification(auth.currentUser);
+      setResendCooldown(60);
+      setInfoMsg("تم إعادة إرسال رابط التحقق إلى بريدك الإلكتروني. يرجى مراجعة البريد الوارد ومجلد الرسائل غير المرغوب فيها (Spam).");
+      toastMessage("تمت إعادة إرسال رابط التحقق");
+    } catch (err: any) {
+      setError(getArabicAuthError(err));
+    } finally {
+      setResendLoading(false);
+    }
+  };
+
+  const handleConfirmEmailAndEnter = async () => {
+    if (!auth.currentUser) {
+      return route("/auth/owner-login");
+    }
+    setError("");
+    setInfoMsg("");
+    setCheckingVerify(true);
+    try {
+      await auth.currentUser.reload();
+      if (!auth.currentUser.emailVerified) {
+        return setError("لم يتم تأكيد البريد الإلكتروني بعد. افتح رابط التفعيل المرسل إلى بريدك ثم أعد المحاولة.");
+      }
+      await finalizeVerifiedOwnerSession(auth.currentUser, setRole, {
+        name: ownerName.trim() || undefined,
+        phone: formatYemeniSubmitPhone(phone) || safeStorage.getItem("yafa-owner-phone") || undefined,
+      });
+      toastMessage("تم تأكيد البريد الإلكتروني وإنشاء حساب المنشأة بنجاح");
+      route("/owner/dashboard");
+    } catch (err: any) {
+      setError(getArabicAuthError(err));
+    } finally {
+      setCheckingVerify(false);
+    }
+  };
+
   return (
-    <YafaAuthScreenFrame title="إنشاء حساب صاحب المنشأة" onBack={() => route("/auth/owner-login")}>
+    <YafaAuthScreenFrame
+      title={verificationPending ? "تأكيد البريد الإلكتروني" : "إنشاء حساب صاحب المنشأة"}
+      onBack={() => route("/auth/owner-login")}
+    >
       {error && <div className="alert error"><AlertTriangle />{error}</div>}
       {infoMsg && <div className="alert success"><Check />{infoMsg}</div>}
-      <form className="yafa-auth-form" onSubmit={handleSignupSubmit}>
-        <label className="yafa-auth-label">
-          الاسم الكامل
-          <input
-            className="yafa-auth-input"
-            value={ownerName}
-            onChange={(e) => setOwnerName(e.target.value)}
-            autoComplete="name"
-            required
-          />
-        </label>
-        <label className="yafa-auth-label">
-          رقم واتساب
-          <input
-            className="yafa-auth-input"
-            type="tel"
-            inputMode="tel"
-            dir="ltr"
-            style={{ textAlign: "right" }}
-            value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            autoComplete="tel"
-            required
-          />
-        </label>
-        <label className="yafa-auth-label">
-          كلمة المرور
-          <YafaPasswordField value={password} onChange={setPassword} minLength={6} autoComplete="new-password" />
-        </label>
-        {!otpSent ? (
+
+      {verificationPending ? (
+        <div className="yafa-auth-form">
+          <div className="alert">
+            <ShieldCheck />
+            <span>
+              أرسلنا رابط التفعيل إلى <b dir="ltr">{pendingEmail || email}</b>. لن تتفعّل صلاحيات لوحة المنشأة إلا بعد تأكيد البريد الإلكتروني.
+            </span>
+          </div>
           <button
             type="button"
             className="yafa-auth-primary-btn"
-            disabled={otpLoading}
-            onClick={sendOwnerOtp}
+            disabled={checkingVerify}
+            onClick={handleConfirmEmailAndEnter}
           >
-            {otpLoading ? <><span className="spinner" /> جارٍ الإرسال...</> : "إرسال رمز التحقق"}
+            {checkingVerify ? <><span className="spinner" /> جارٍ التحقق...</> : "تأكيد التفعيل والدخول الآن"}
           </button>
-        ) : (
-          <>
-            <label className="yafa-auth-label">
-              رمز التحقق عبر واتساب
-              <input
-                className="yafa-auth-input text-center tracking-[0.35em]"
-                type="text"
-                inputMode="numeric"
-                dir="ltr"
-                maxLength={6}
-                value={otp}
-                onChange={(e) => setOtp(e.target.value)}
-                placeholder="••••••"
-                required
-              />
-            </label>
-            <button type="submit" className="yafa-auth-primary-btn" disabled={submitting}>
-              {submitting ? <><span className="spinner" /> جارٍ الإنشاء...</> : "تأكيد وإنشاء الحساب"}
-            </button>
+          <button
+            type="button"
+            className="yafa-auth-gold-link"
+            disabled={resendLoading || resendCooldown > 0}
+            onClick={handleResendEmailVerification}
+          >
+            {resendLoading
+              ? "جارٍ الإرسال..."
+              : resendCooldown > 0
+                ? `إعادة إرسال رابط التحقق (${resendCooldown} ث)`
+                : "إعادة إرسال رابط التحقق"}
+          </button>
+          <div className="yafa-auth-links-stack">
             <button
               type="button"
               className="yafa-auth-gold-link"
-              disabled={otpLoading}
-              onClick={sendOwnerOtp}
+              onClick={async () => {
+                await clearServerAndFirebaseSession();
+                setVerificationPending(false);
+                setPendingEmail("");
+                setError("");
+                setInfoMsg("");
+              }}
             >
-              {otpLoading ? "جارٍ الإرسال..." : "إعادة إرسال رمز التحقق"}
+              تعديل البريد الإلكتروني أو إعادة المحاولة
             </button>
-          </>
-        )}
-        <div className="yafa-auth-links-stack">
-          <button type="button" className="yafa-auth-gold-link" onClick={() => route("/auth/owner-login")}>
-            لديك حساب؟ دخول
-          </button>
-          <button type="button" className="yafa-auth-gold-link" onClick={() => route("/visitor/home")}>
-            متابعة كزائر
-          </button>
+            <button type="button" className="yafa-auth-gold-link" onClick={() => route("/auth/owner-login")}>
+              الانتقال لتسجيل الدخول
+            </button>
+          </div>
         </div>
-      </form>
+      ) : (
+        <form className="yafa-auth-form" onSubmit={handleSignupSubmit}>
+          <label className="yafa-auth-label">
+            الاسم الكامل
+            <input
+              className="yafa-auth-input"
+              value={ownerName}
+              onChange={(e) => setOwnerName(e.target.value)}
+              autoComplete="name"
+              required
+            />
+          </label>
+          <label className="yafa-auth-label">
+            البريد الإلكتروني
+            <input
+              className="yafa-auth-input"
+              type="email"
+              dir="ltr"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@example.com"
+              autoComplete="email"
+              required
+            />
+          </label>
+          <label className="yafa-auth-label">
+            رقم الجوال / واتساب (للتواصل التجاري)
+            <YafaPhonePrefixInput value={phone} onChange={setPhone} placeholder="77xxxxxxx" />
+          </label>
+          <label className="yafa-auth-label">
+            كلمة المرور
+            <YafaPasswordField value={password} onChange={setPassword} minLength={6} autoComplete="new-password" />
+          </label>
+          <button type="submit" className="yafa-auth-primary-btn" disabled={submitting}>
+            {submitting ? <><span className="spinner" /> جارٍ إنشاء الحساب...</> : "إنشاء الحساب وإرسال رابط التحقق"}
+          </button>
+          <div className="yafa-auth-links-stack">
+            <button type="button" className="yafa-auth-gold-link" onClick={() => route("/auth/owner-login")}>
+              لديك حساب؟ دخول
+            </button>
+            <button type="button" className="yafa-auth-gold-link" onClick={() => route("/visitor/home")}>
+              متابعة كزائر
+            </button>
+          </div>
+        </form>
+      )}
     </YafaAuthScreenFrame>
   );
 }
 
-// -------------------------------------------------------------
-// Yafa One - General Administration Portal (بوابة الإدارة العامة)
-// Reference UI: screen_f214a15d.png & WhatsApp_Image_2026-10-24_at_8.06.32_PM_1acf2ae4.jpeg
-// -------------------------------------------------------------
 
-export type AdminAuditEntry = {
-  id: string;
-  action: string;
-  section: string;
-  target: string;
-  admin: string;
-  timestamp: string;
-};
-
-export type AdminRecordItem = {
-  id: string;
-  title: string;
-  detail: string;
-  status: "نشط" | "قيد المراجعة" | "معلق" | "متوقف" | "معتمدة" | "مرفوضة";
-  date: string;
-  category?: string;
-  image?: string;
-  order?: number;
-  extra?: Record<string, any>;
-};
-
-export type CityItem = {
-  id: string;
-  name: string;
-  districts: string[];
-  active: boolean;
-  localManager: string;
-  storesCount: number;
-};
-
-const initialCitiesList: CityItem[] = [
-  {
-    id: "yafa",
-    name: "يافع",
-    districts: ["لبعوس", "رصد", "الحد", "يهر", "المفلحي", "سرار", "سباح"],
-    active: true,
-    localManager: "ماجد التركي (المدير العام)",
-    storesCount: 582,
-  },
-  {
-    id: "aden",
-    name: "عدن",
-    districts: ["المنصورة", "الشيخ عثمان", "كريتر", "المعلا", "التواهي", "خور مكسر", "البريقة", "دار سعد"],
-    active: false,
-    localManager: "بانتظار التعيين",
-    storesCount: 0,
-  },
-  {
-    id: "hadhramout",
-    name: "حضرموت",
-    districts: ["المكلا", "سيئون", "تريم", "الشحر", "القطن"],
-    active: false,
-    localManager: "بانتظار التعيين",
-    storesCount: 0,
-  },
-];
-
-function loadAdminCities(): CityItem[] {
-  try {
-    const raw = safeStorage.getItem("yafa-admin-cities");
-    return raw ? JSON.parse(raw) : initialCitiesList;
-  } catch {
-    return initialCitiesList;
-  }
-}
-
-function saveAdminCities(cities: CityItem[]) {
-  try {
-    safeStorage.setItem("yafa-admin-cities", JSON.stringify(cities));
-    if (typeof window !== "undefined") window.dispatchEvent(new Event("yafa-cities-changed"));
-  } catch {}
-}
-
-function recordAdminAudit(action: string, section: string, target: string, admin = "ماجد التركي (Super Admin)") {
-  void recordAdminAuditFirestore({ action, section, target, admin });
-}
-
-const defaultAdminSectionsData: Record<string, AdminRecordItem[]> = {
-  establishments: [
-    { id: "EST-101", title: "عسل يافع الطبيعي", detail: "لبعوس · منتجات غذائية وعسل", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "EST-102", title: "مطعم القمة السياحي", detail: "رصد · مأكولات ومقاهي", status: "قيد المراجعة", date: "23 أكتوبر 2026" },
-    { id: "EST-103", title: "تقنية يافع للإلكترونيات", detail: "الحد · جوالات وأجهزة", status: "نشط", date: "22 أكتوبر 2026" },
-    { id: "EST-104", title: "أناقة يافع للملابس", detail: "يهر · ملابس وأقمشة", status: "نشط", date: "20 أكتوبر 2026" },
-    { id: "EST-105", title: "مواد بناء السعدي", detail: "المفلحي · مواد بناء وأدوات", status: "متوقف", date: "18 أكتوبر 2026" },
-  ],
-  users: [
-    { id: "USR-01", title: "ماجد التركي", detail: "مدير عام النظام · Super Admin", status: "نشط", date: "دائم" },
-    { id: "USR-02", title: "أحمد صالح اليافعي", detail: "owner@yafa.test · صاحب متجر", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "USR-03", title: "منى علي القعيطي", detail: "visitor@yafa.test · زائر معتمد", status: "نشط", date: "23 أكتوبر 2026" },
-    { id: "USR-04", title: "خالد سالم النقيب", detail: "owner2@yafa.test · طلب منشأة جديد", status: "معلق", date: "21 أكتوبر 2026" },
-    { id: "USR-05", title: "ياسر فضل المشوشي", detail: "staff@yafa.test · مشرف محتوى محلي", status: "نشط", date: "19 أكتوبر 2026" },
-  ],
-  categories: [
-    { id: "CAT-01", title: "المطاعم والمقاهي", detail: "16 منشأة · ترتيب: 1", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "CAT-02", title: "التموينات والمواد الغذائية", detail: "32 منشأة · ترتيب: 2", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "CAT-03", title: "الملابس والأحذية", detail: "24 منشأة · ترتيب: 3", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "CAT-04", title: "الجوالات والإلكترونيات", detail: "18 منشأة · ترتيب: 4", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "CAT-05", title: "مواد البناء والألمنيوم", detail: "21 منشأة · ترتيب: 5", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "CAT-06", title: "السيارات والعقارات", detail: "45 إعلاناً · ترتيب: 6", status: "نشط", date: "24 أكتوبر 2026" },
-  ],
-  products: [
-    { id: "PRD-201", title: "عسل سدر دوعني يافعي فاخر", detail: "عسل يافع · 12,000 ر.ي · مخزون 45", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "PRD-202", title: "بن يافعي قمة أصيل محمص", detail: "قهوة يافع · 6,500 ر.ي · مخزون 80", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "PRD-203", title: "هاتف ذكي بضمان سنة", detail: "تقنية يافع · 425,000 ر.ي · مخزون 12", status: "نشط", date: "23 أكتوبر 2026" },
-    { id: "PRD-204", title: "طقم ألمنيوم دبل جلاس", detail: "ورشة الأمل · 85,000 ر.ي · مخزون 10", status: "نشط", date: "22 أكتوبر 2026" },
-  ],
-  orders: [
-    { id: "ORD-1068", title: "طلب تموينات وسلة منزلية", detail: "متجر القمة · العميل: منى علي · 97,000 ر.ي", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "ORD-1067", title: "طلب عسل سدر ملكي", detail: "عسل يافع · العميل: عبد الرحمن · 24,000 ر.ي", status: "قيد المراجعة", date: "24 أكتوبر 2026" },
-    { id: "ORD-1066", title: "طلب أجهزة وملحقات", detail: "تقنية يافع · العميل: طارق · 15,000 ر.ي", status: "متوقف", date: "23 أكتوبر 2026" },
-  ],
-  ads: [
-    { id: "AD-01", title: "حملة موسم عسل السدر الطبيعي", detail: "الرئيسية · مدة 24 ساعة · بنر ذهبي", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "AD-02", title: "عروض البن اليافعي الفاخر", detail: "قسم الغذاء · مدة 7 أيام", status: "نشط", date: "23 أكتوبر 2026" },
-    { id: "AD-03", title: "تخفيضات مواد البناء والدهانات", detail: "قسم مواد البناء · ينتهي قريباً", status: "متوقف", date: "21 أكتوبر 2026" },
-  ],
-  notifications: [
-    { id: "NOTIF-01", title: "تحديث أسعار الصرف الرسمية", detail: "تم اعتماد أسعار سوق عدن: SAR 411/413, USD 1568/1579", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "NOTIF-02", title: "اعتماد 3 متاجر جديدة في لبعوس ورصد", detail: "تمت مراجعة المنشآت وتفعيل ظهورها للزوار", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "NOTIF-03", title: "تذكير: عمولة المنصة 0% لجميع الطلبات", detail: "إشعار عام لجميع أصحاب المنشآت في يافع ون", status: "نشط", date: "22 أكتوبر 2026" },
-  ],
-  payments: [
-    { id: "PAY-01", title: "سياسة عمولة المنصة", detail: "النسبة: 0% · استقطاع: 0 ريال يمني", status: "نشط", date: "دائم" },
-    { id: "PAY-02", title: "الدفع عند الاستلام (نقدي)", detail: "متاح لجميع المتاجر والطلبات في يافع", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "PAY-03", title: "التحويل المالي المباشر عبر الصرافة", detail: "الكريمي / النجم / العمقي / بنك القطيبي", status: "نشط", date: "24 أكتوبر 2026" },
-  ],
-  used: [
-    { id: "USD-01", title: "هاتف آيفون 13 برو مستعمل نظيف", detail: "لبعوس · السعر: 290,000 ر.ي · معتمد", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "USD-02", title: "طقم كنب مجلس عربي فاخر", detail: "رصد · السعر: 180,000 ر.ي · قيد الفحص", status: "قيد المراجعة", date: "24 أكتوبر 2026" },
-    { id: "USD-03", title: "ماكينة لحام كهربائية مستعملة", detail: "الحد · السعر: 50,000 ر.ي · معتمد", status: "نشط", date: "23 أكتوبر 2026" },
-  ],
-  vehicles: [
-    { id: "VEH-01", title: "تويوتا لاندكروزر شاص 2022", detail: "معرض يافع للسيارات · وارد بازرعة · نظيف", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "VEH-02", title: "أرض سكنية تجارية على الشارع العام", detail: "لبعوس · مساحة 6 قصب · بصيرة شرعية", status: "نشط", date: "23 أكتوبر 2026" },
-    { id: "VEH-03", title: "هايلوكس غمارتين دبل 2020", detail: "معرض رصد · فحص كامل", status: "نشط", date: "22 أكتوبر 2026" },
-  ],
-  referrals: [
-    { id: "REF-01", title: "مكافأة إحالة متجر عسل يافع", detail: "المستفيد: صالح اليافعي · 1,000 ر.ي مستحقة", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "REF-02", title: "مكافأة إحالة ورشة الأمل", detail: "المستفيد: عمر فضل · قيد المراجعة والتحقق", status: "قيد المراجعة", date: "23 أكتوبر 2026" },
-  ],
-  roles: [
-    { id: "ROL-01", title: "مدير عام النظام (Super Admin)", detail: "ماجد التركي · جميع الصلاحيات التشغيلية والخادم", status: "نشط", date: "دائم" },
-    { id: "ROL-02", title: "مدير فرع / مدينة محلي", detail: "إدارة منشآت وطلبات مدينة معينة", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "ROL-03", title: "مشرف مراجعة الإعلانات والمحتوى", detail: "مراجعة المنشورات والشكاوى", status: "نشط", date: "24 أكتوبر 2026" },
-  ],
-  complaints: [
-    { id: "CMP-01", title: "استفسار بخصوص توقيت التوصيل في لبعوس", detail: "العميل: منى علي · تم الرد والتنسيق مع المتجر", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "CMP-02", title: "بلاغ عن خطأ في رقم هاتف منشأة", detail: "المتجر: تقنية الحد · جاري التحديث", status: "قيد المراجعة", date: "23 أكتوبر 2026" },
-  ],
-  backup: [
-    { id: "BKP-01", title: "نسخة سحابية تلقائية كاملة", detail: "قواعد البيانات وسجلات التدقيق وملفات النظام", status: "نشط", date: "اليوم 04:00 ص" },
-    { id: "BKP-02", title: "تصدير محلي لبيانات المنشآت والأسعار", detail: "ملف مشفر بصيغة JSON/CSV", status: "نشط", date: "أمس 11:30 م" },
-  ],
-  settings: [
-    { id: "SET-01", title: "نسبة عمولة المنصة", detail: "0% (صفر ريال يمني) · لا استقطاع على المبيعات", status: "نشط", date: "دائم" },
-    { id: "SET-02", title: "المدينة التشغيلية الحالية", detail: "يافع (مفعلة) · جاهزية التوسع لعدن وحضرموت", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "SET-03", title: "مرجعية أسعار الصرف", detail: "سوق عدن المالي الرسمي (جنوب اليمن)", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "SET-04", title: "حالة تسجيل المنشآت والمستخدمين", detail: "مفتوح ومتاح للجميع مع مراجعة الإدارة", status: "نشط", date: "24 أكتوبر 2026" },
-  ],
-  stores: [
-    { id: "STR-01", title: "سوق القمة للمواد الغذائية والتموينات", detail: "لبعوس · تموينات ومواد غذائية واستهلاكية", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "STR-02", title: "متجر يافع للتقنية والجوالات", detail: "رصد · جوالات وإلكترونيات وصيانة", status: "نشط", date: "23 أكتوبر 2026" },
-    { id: "STR-03", title: "معرض الأناقة للملابس والأقمشة اليافعية", detail: "الحد · أزياء رجالية ونسائية وأقمشة", status: "نشط", date: "22 أكتوبر 2026" },
-    { id: "STR-04", title: "ورشة الأمل للألمنيوم والزجاج", detail: "يهر · أبواب ونوافذ وواجهات", status: "نشط", date: "20 أكتوبر 2026" },
-    { id: "STR-05", title: "صيدلية يافع النموذجية", detail: "المفلحي · أدوية ومستلزمات طبية", status: "نشط", date: "19 أكتوبر 2026" },
-  ],
-  media: [
-    { id: "MED-01", title: "شعار وهوية يافع ون الرسمية", detail: "أصول الشعار عالية النقاء (PNG/SVG) للتطبيق", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "MED-02", title: "بنرات عروض موسم قطاف البن اليافعي", detail: "بنر رئيسي 16:9 مخصص للحملات والصفحة الرئيسية", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "MED-03", title: "خلفيات الأنشطة التجارية لمديريات يافع", detail: "صور عالية الجودة لكافة أقسام السوق", status: "نشط", date: "23 أكتوبر 2026" },
-  ],
-  settlements: [
-    { id: "SETTL-01", title: "تسوية مبيعات متجر عسل يافع (عمولة 0%)", detail: "إجمالي المبيعات: 185,000 ر.ي · عمولة المنصة: 0 ر.ي", status: "نشط", date: "24 أكتوبر 2026" },
-    { id: "SETTL-02", title: "تسوية متجر القمة السياحي (عمولة 0%)", detail: "إجمالي المبيعات: 112,000 ر.ي · عمولة المنصة: 0 ر.ي", status: "نشط", date: "23 أكتوبر 2026" },
-  ],
-};
-
-function loadAdminSectionData(section: string): AdminRecordItem[] {
-  if (section === "audit") {
-    try {
-      const rawLogs = safeStorage.getItem("yafa-audit-logs");
-      const logs: AdminAuditEntry[] = rawLogs ? JSON.parse(rawLogs) : [];
-      return logs.map((l) => ({
-        id: l.id,
-        title: `${l.action} — ${l.section}`,
-        detail: `${l.target} · بواسطة: ${l.admin}`,
-        status: "نشط",
-        date: l.timestamp ? new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium", timeStyle: "short" }).format(new Date(l.timestamp)) : "الآن",
-      }));
-    } catch { return []; }
-  }
-  try {
-    const raw = safeStorage.getItem(`yafa-admin-data-${section}`);
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  if (section === "analytics") return defaultAdminSectionsData.reports || [];
-  if (section === "promotions") return defaultAdminSectionsData.ads || [];
-  return defaultAdminSectionsData[section] || [];
-}
-
-function saveAdminSectionData(section: string, items: AdminRecordItem[]) {
-  try {
-    safeStorage.setItem(`yafa-admin-data-${section}`, JSON.stringify(items));
-    if (typeof window !== "undefined") window.dispatchEvent(new Event(`yafa-admin-data-${section}`));
-  } catch {}
-}
-
-const adminMeta: Record<string, [string, string]> = {
-  dashboard: ["الإدارة العامة", "لوحة تحكم شاملة لإدارة المنصة"],
-  establishments: ["إدارة المنشآت والمتاجر", "مراجعة المنشآت والموافقة عليها وإدارة بياناتها وفروعها"],
-  users: ["إدارة المستخدمين والحسابات", "البحث والتصفية وإدارة حالات حسابات العملاء وأصحاب المنشآت"],
-  cities: ["إدارة المدن والمناطق", "نظام إدارة التوسع للمحافظات والمديريات وتعيين المديرين المحليين"],
-  categories: ["إدارة الأقسام والأنشطة", "تنظيم الأنشطة وترتيبها وتفعيلها والصور الخاصة بها"],
-  stores: ["إدارة المتاجر والفئات التجارية", "دليل المتاجر وتصنيف الأنشطة وحالات التوثيق في يافع"],
-  products: ["إدارة المنتجات والأسعار", "إدارة قوائم السلع والأسعار والمخزون وحالات النشر"],
-  orders: ["إدارة الطلبات وحالاتها", "متابعة الطلبات وحالات التنفيذ والتسليم والعمولة"],
-  ads: ["إدارة الإعلانات والبنرات", "الإعلانات المدفوعة وإعلانات 24 ساعة وتثبيت المتاجر"],
-  "exchange-rates": ["إدارة أسعار الصرف", "نشر أسعار موثقة لسوق عدن المالي مع المصدر ووقت التحديث"],
-  payments: ["إدارة طرق الدفع والعمولة", "عمولة المنصة 0 ريال (0%) وبوابات الدفع والتسويات"],
-  used: ["إدارة حراج المستعمل", "مراجعة إعلانات المستعمل والتأكد من ملاءمتها واعتمادها"],
-  vehicles: ["إدارة السيارات والعقارات", "إعلانات معارض السيارات والأراضي والعقارات في يافع"],
-  notifications: ["إدارة الإشعارات", "إنشاء الإشعارات وجدولتها ومراجعة سجل الإرسال"],
-  referrals: ["برنامج شارك واربح", "متابعة الإحالات المؤهلة وصرف المكافآت المعتمدة"],
-  reports: ["التقارير والإحصائيات", "مؤشرات الأداء الفعلية والعمليات المالية والتصدير"],
-  analytics: ["الإحصائيات والتحليلات", "مؤشرات الأداء الحية لمنصة يافع ون"],
-  promotions: ["العروض والبونصات", "إدارة الحملات الترويجية والعروض الخاصة"],
-  roles: ["الموظفون والصلاحيات", "تحديد صلاحيات العرض والإضافة والتعديل والحذف والتصدير"],
-  complaints: ["إدارة الشكاوى والبلاغات", "متابعة بلاغات المستخدمين والمتاجر ومعالجتها فوراً"],
-  backup: ["النسخ الاحتياطي والأمان", "تصدير نسخ احتياطية لقاعدة البيانات وسجلات التدقيق والحماية"],
-  audit: ["سجل التدقيق والأمان", "متابعة جميع العمليات الإدارية المسجلة في النظام"],
-  settings: ["إعدادات التطبيق العامة", "العمولة 0%، العملات المعتمدة، سياسات التوسع ونطاق الخدمة"],
-  carousel: ["إدارة الإعلانات المتحركة", "تحرير الصور الست وترتيبها وجدولة ظهورها للزوار"],
-  media: ["مكتبة صور المنصة", "رفع الصور والبنرات وترتيبها ونشرها وإيقافها"],
-  "activity-images": ["صور الأنشطة التجارية", "تغيير صورة كل نشاط في الصفحة الرئيسية للزائر"],
-  "app-images": ["إدارة صور التطبيق", "إضافة وتعديل وحذف وقص وتحسين وترتيب جميع صور صفحات التطبيق من مكان واحد"],
-  professionals: ["إدارة أصحاب المهن", "مراجعة طلبات الحرفيين والمهنيين واعتمادها ونشرها للزوار"],
-  settlements: ["التسويات والتتبع المالي", "متابعة المبيعات وعمولة المنصة 0%"],
-  appearance: ["إدارة المظهر والمحتوى الحي", "تخصيص الألوان والسمات، الشعار، البنرات، وترتيب أقسام التطبيق دون إعادة بناء"],
-};
-
-function AdminBottomNav({ setRole }: { setRole?: (r: Role) => void }) {
-  const currentPath = typeof window !== "undefined" ? window.location.pathname : "";
-  const handleAdminLogout = async () => {
-    await clearServerAndFirebaseSession();
-    if (setRole) setRole(null);
-    safeStorage.removeItem("yafa-role");
-    if (typeof document !== "undefined") {
-      document.cookie = "yafa-role=; path=/; max-age=0; SameSite=Lax";
-    }
-    toastMessage("تم تسجيل الخروج بنجاح من بوابة الإدارة");
-    route("/entry");
-  };
-
-  return (
-    <nav className="absolute bottom-0 inset-x-0 bg-[#072b20] text-white/70 py-2 px-3 border-t border-[#0c3829]/30 rounded-t-[26px] shadow-2xl z-50 flex items-center justify-around select-none">
-      <button
-        type="button"
-        className={`flex flex-col items-center justify-center gap-1 flex-1 text-center ${currentPath === "/admin/dashboard" ? "text-[#eedab0]" : "text-white/70 hover:text-white"}`}
-        onClick={() => route("/admin/dashboard")}
-      >
-        <Home className="w-4 h-4" />
-        <span className="text-[10px] font-semibold">الرئيسية</span>
-      </button>
-
-      <button
-        type="button"
-        className={`flex flex-col items-center justify-center gap-1 flex-1 text-center ${currentPath === "/admin/establishments" ? "text-[#eedab0]" : "text-white/70 hover:text-white"}`}
-        onClick={() => route("/admin/establishments")}
-      >
-        <Store className="w-4 h-4" />
-        <span className="text-[10px] font-semibold">المنشآت</span>
-      </button>
-
-      <button
-        type="button"
-        className="flex flex-col items-center flex-1"
-        onClick={() => route("/admin/dashboard")}
-      >
-        <div className="bg-[#eedab0] text-[#0e3b2b] w-16 py-1.5 rounded-2xl flex flex-col items-center justify-center shadow-md">
-          <Grid2X2 className="w-4 h-4 text-[#0e3b2b]" />
-          <span className="text-[10.5px] font-black text-[#0e3b2b] mt-0.5">الإدارة العامة</span>
-        </div>
-      </button>
-
-      <button
-        type="button"
-        className={`flex flex-col items-center justify-center gap-1 flex-1 text-center ${currentPath === "/admin/reports" ? "text-[#eedab0]" : "text-white/70 hover:text-white"}`}
-        onClick={() => route("/admin/reports")}
-      >
-        <BarChart3 className="w-4 h-4" />
-        <span className="text-[10px] font-semibold">التقارير</span>
-      </button>
-
-      <button
-        type="button"
-        className="flex flex-col items-center justify-center gap-1 text-rose-300 hover:text-rose-100 transition-colors flex-1 text-center"
-        onClick={handleAdminLogout}
-        title="تسجيل الخروج والعودة لمدخل البوابات"
-      >
-        <LogOut className="w-4 h-4" />
-        <span className="text-[10px] font-semibold">خروج</span>
-      </button>
-    </nav>
-  );
-}
-
-// -------------------------------------------------------------
-// Component: AdminGeneralPortal
-// Faithful reproduction of reference screenshot screen_f214a15d.png
-// -------------------------------------------------------------
-function AdminGeneralPortal({ setRole }: { setRole: (r: Role) => void }) {
-  const appImages = useAppImages();
-  const adminHeroImg = resolveSlotPrimaryImage(appImages, "admin_header_banner", hero);
-  const [cities, setCities] = useState<CityItem[]>(initialCitiesList);
-  const [activeCityId, setActiveCityId] = useState("yafa");
-  const [cityModalOpen, setCityModalOpen] = useState(false);
-  const [adminProfileOpen, setAdminProfileOpen] = useState(false);
-  const [showMoreModules, setShowMoreModules] = useState(false);
-  const [newCityName, setNewCityName] = useState("");
-  const [newDistricts, setNewDistricts] = useState("");
-  const [newManager, setNewManager] = useState("");
-
-  useEffect(() => {
-    setCities(loadAdminCities());
-    setActiveCityId(safeStorage.getItem("yafa-active-city") || "yafa");
-
-    let unsubCities: (() => void) | null = null;
-    let unsubActive: (() => void) | null = null;
-    try {
-      unsubCities = onSnapshot(
-        collection(db, "cities"),
-        (snap) => {
-          if (!snap.empty) {
-            const cloudCities: CityItem[] = snap.docs.map((d) => {
-              const data = d.data() as any;
-              return {
-                id: d.id,
-                name: String(data.name || d.id),
-                districts: Array.isArray(data.districts) ? data.districts : ["المركز الرئيسي"],
-                active: data.active !== false,
-                localManager: String(data.localManager || "بانتظار التعيين"),
-                storesCount: Number(data.storesCount || 0),
-              };
-            });
-            setCities((prev) => {
-              const map = new Map(prev.map((c) => [c.id, c]));
-              cloudCities.forEach((c) => map.set(c.id, c));
-              const merged = Array.from(map.values());
-              saveAdminCities(merged);
-              return merged;
-            });
-          }
-        },
-        () => {},
-      );
-      unsubActive = onSnapshot(
-        doc(db, "settings", "activeCity"),
-        (snap) => {
-          if (snap.exists() && snap.data()?.cityId) {
-            const cid = String(snap.data().cityId);
-            setActiveCityId(cid);
-            safeStorage.setItem("yafa-active-city", cid);
-          }
-        },
-        () => {},
-      );
-    } catch {}
-
-    return () => {
-      if (unsubCities) unsubCities();
-      if (unsubActive) unsubActive();
-    };
-  }, []);
-
-  const activeCity = useMemo(() => {
-    return cities.find((c) => c.id === activeCityId)?.name || "يافع";
-  }, [cities, activeCityId]);
-
-  const switchActiveCity = async (cityId: string) => {
-    setActiveCityId(cityId);
-    safeStorage.setItem("yafa-active-city", cityId);
-    const target = cities.find((c) => c.id === cityId);
-    if (auth.currentUser) {
-      await setDoc(
-        doc(db, "settings", "activeCity"),
-        { cityId, cityName: target?.name || cityId, updatedAt: new Date().toISOString() },
-        { merge: true },
-      ).catch((err) => logFirestoreError(err, OperationType.WRITE, "settings/activeCity"));
-    }
-    toastMessage(`تم تغيير المدينة الحالية إلى ${target?.name || cityId}`);
-    recordAdminAudit("تغيير المدينة الحالية", "إدارة المدن", `تعيين ${target?.name || cityId} كمدينة تشغيلية`);
-    setCityModalOpen(false);
-  };
-
-  const handleAddCity = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!newCityName.trim()) return toastMessage("يرجى إدخال اسم المدينة");
-    const dList = newDistricts.split(/[,،\n]+/).map((s) => s.trim()).filter(Boolean);
-    const newCity: CityItem = {
-      id: `city-${Date.now()}`,
-      name: newCityName.trim(),
-      districts: dList.length ? dList : ["المركز الرئيسي"],
-      active: true,
-      localManager: newManager.trim() || "بانتظار التعيين",
-      storesCount: 0,
-    };
-    const next = [...cities, newCity];
-    setCities(next);
-    saveAdminCities(next);
-    if (auth.currentUser) {
-      await setDoc(
-        doc(db, "cities", newCity.id),
-        { ...newCity, updatedAt: new Date().toISOString() },
-        { merge: true },
-      ).catch((err) => logFirestoreError(err, OperationType.CREATE, `cities/${newCity.id}`));
-    }
-    recordAdminAudit("إضافة مدينة جديدة", "إدارة المدن", `إضافة مدينة ${newCity.name} مع ${newCity.districts.length} مديرية`);
-    toastMessage(`تمت إضافة مدينة ${newCity.name} بنجاح إلى نظام المناطق`);
-    setNewCityName("");
-    setNewDistricts("");
-    setNewManager("");
-  };
-
-  const toggleCityActive = async (cityId: string) => {
-    if (cityId === "yafa") return toastMessage("لا يمكن تعطيل مدينة يافع (المركز الرئيسي)");
-    const next = cities.map((c) => (c.id === cityId ? { ...c, active: !c.active } : c));
-    setCities(next);
-    saveAdminCities(next);
-    const cObj = next.find((c) => c.id === cityId);
-    if (auth.currentUser && cObj) {
-      await setDoc(
-        doc(db, "cities", cityId),
-        { ...cObj, updatedAt: new Date().toISOString() },
-        { merge: true },
-      ).catch((err) => logFirestoreError(err, OperationType.UPDATE, `cities/${cityId}`));
-    }
-    recordAdminAudit(cObj?.active ? "تفعيل مدينة" : "تعطيل مدينة", "إدارة المدن", `تعديل حالة مدينة ${cObj?.name}`);
-    toastMessage(`تم تحديث حالة مدينة ${cObj?.name}`);
-  };
-
-  const handlePillClick = (sectionPath: string, actionType: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    route(`/admin/${sectionPath}?action=${actionType}`);
-  };
-
-  return (
-    <div className="min-h-screen bg-[#121615] flex items-center justify-center p-0 md:p-6 text-slate-800 antialiased font-sans select-none" dir="rtl">
-      {/* Device Frame */}
-      <div className="relative w-full max-w-[420px] min-h-screen md:min-h-[915px] md:h-[915px] bg-[#f5f8f5] overflow-y-auto overflow-x-hidden md:rounded-[52px] shadow-2xl flex flex-col justify-between border-4 border-black/40">
-        
-        {/* Top iOS Status Bar */}
-        <header className="relative z-40 pt-3 px-7 flex items-center justify-between text-white text-xs font-semibold select-none shrink-0 bg-[#0c3829]">
-          <span className="w-12 text-center text-sm font-bold tracking-tight">9:41</span>
-          <div className="w-28 h-6 bg-black rounded-full mx-auto flex items-center justify-end px-2 space-x-1 space-x-reverse">
-            <div className="w-2.5 h-2.5 rounded-full bg-[#101c26] border border-blue-900/40"></div>
-          </div>
-          <div className="w-14 flex items-center justify-end gap-1.5" style={{ direction: "ltr" }}>
-            <span className="text-[10px] font-bold">100%</span>
-            <div className="w-4 h-2.5 border border-white/80 rounded-xs p-0.5 flex items-center">
-              <div className="w-full h-full bg-white rounded-xs"></div>
-            </div>
-          </div>
-        </header>
-
-        {/* Scrollable Main Content */}
-        <main className="flex-1 overflow-y-auto overflow-x-hidden pb-28 relative">
-          
-          {/* Hero Header with Arch Shape */}
-          <section
-            className="relative bg-[#0c3829] text-white pt-5 pb-7 px-5 shadow-md overflow-hidden"
-            style={{ borderBottomLeftRadius: "38px", borderBottomRightRadius: "38px" }}
-          >
-            <div
-              className="absolute inset-0 opacity-20 mix-blend-luminosity bg-cover bg-center pointer-events-none"
-              style={{ backgroundImage: `url(${adminHeroImg})` }}
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#0c3829]/80 via-[#0c3829]/95 to-[#0c3829]" />
-            <div className="relative z-10 flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xl font-black text-[#e4c485] tracking-tight">يافع ون</span>
-                  <span className="text-white/40 font-light text-base">|</span>
-                  <span className="text-lg font-bold text-white tracking-wide">Yafa One</span>
-                </div>
-                <p className="text-[12px] text-[#e4c485]/90 mt-0.5 font-medium">منصتك لخدمات أسهل</p>
-              </div>
-
-              {/* Logo Emblem (3 bars) */}
-              <div className="flex items-center gap-1.5 bg-black/25 backdrop-blur-sm px-3 py-1.5 rounded-2xl border border-[#cfa45b]/30">
-                <span className="w-2.5 h-7 bg-[#cfa45b] rounded-full block transform rotate-6"></span>
-                <span className="w-2.5 h-5 bg-white/80 rounded-full block transform rotate-6"></span>
-                <span className="w-2.5 h-3 bg-[#e4c485] rounded-full block transform rotate-6"></span>
-              </div>
-            </div>
-          </section>
-
-          {/* Main Body */}
-          <div className="px-3.5 pt-3.5 space-y-3.5">
-            
-            {/* Title Section */}
-            <section className="flex items-center justify-between px-1.5">
-              <div className="flex flex-col">
-                <h1 className="text-[20px] font-extrabold text-[#0c3829] tracking-tight leading-tight">الإدارة العامة</h1>
-                <p className="text-[11.5px] text-slate-500 font-medium">لوحة تحكم شاملة لإدارة المنصة</p>
-              </div>
-              <div className="w-10 h-10 rounded-xl bg-[#fbf3de] border border-[#cfa45b]/25 flex items-center justify-center text-[#0c3829] shadow-sm">
-                <ShieldCheck className="w-5 h-5 text-[#0c3829]" />
-              </div>
-            </section>
-
-            {/* Admin Profile Card */}
-            <section
-              className="bg-[#0e3b2b] text-white rounded-[22px] p-3.5 shadow-md flex items-center justify-between relative overflow-hidden cursor-pointer"
-              onClick={() => setAdminProfileOpen(true)}
-            >
-              <div className="absolute -left-6 -bottom-6 w-20 h-20 bg-white/5 rounded-full blur-sm pointer-events-none"></div>
-              
-              <div className="flex items-center gap-3 z-10">
-                <div className="w-12 h-12 rounded-full bg-[#f6ebd4] flex items-center justify-center text-[#0e3b2b] shadow-inner shrink-0">
-                  <UserRound className="w-6 h-6 text-[#0e3b2b]" />
-                </div>
-                <div>
-                  <h2 className="text-[14.5px] font-bold text-white tracking-wide">المدير: ماجد التركي</h2>
-                  <p className="text-[11px] text-[#e4c485] font-medium">الصلاحية: مدير عام النظام</p>
-                </div>
-              </div>
-
-              {/* Gold Crown Badge */}
-              <div className="bg-[#eedab0] text-[#0e3b2b] text-[10.5px] font-bold px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 shadow-sm border border-[#cfa45b]/40 z-10">
-                <Crown className="w-3.5 h-3.5 text-amber-800" />
-                <span>مدير عام النظام</span>
-              </div>
-            </section>
-
-            {/* Quick Status Cards (Commission & City) */}
-            <section className="grid grid-cols-2 gap-2.5">
-              
-              {/* Commission Card (0 YER / 0%) */}
-              <div className="bg-[#fbf4e5] border border-[#f1dfba] rounded-2xl p-2.5 flex items-center justify-between shadow-xs">
-                <div className="flex items-center gap-2">
-                  <div className="w-9 h-9 rounded-xl bg-[#fae8c6] text-amber-800 flex items-center justify-center shrink-0">
-                    <CircleDollarSign className="w-5 h-5 text-amber-800" />
-                  </div>
-                  <div>
-                    <p className="text-[12px] font-bold text-slate-800">العمولة: 0 ريال</p>
-                    <p className="text-[10px] text-slate-500 font-medium">لا يتم استقطاع أي عمولة</p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Current City Card */}
-              <div
-                className="bg-[#f2f7f4] border border-[#d9e7df] rounded-2xl p-2.5 flex items-center justify-between shadow-xs cursor-pointer hover:bg-[#ebf4ee] transition-colors"
-                onClick={() => setCityModalOpen(true)}
-              >
-                <div className="flex items-center gap-2">
-                  <div className="w-9 h-9 rounded-xl bg-[#e0eee6] text-[#0c3829] flex items-center justify-center shrink-0">
-                    <MapPin className="w-5 h-5 text-[#0c3829]" />
-                  </div>
-                  <div>
-                    <p className="text-[12px] font-bold text-[#0c3829] leading-tight">
-                      المدينة الحالية: <span className="text-emerald-700 font-extrabold">{activeCity}</span>
-                    </p>
-                    <p className="text-[10px] text-slate-500 font-medium">قابل للتوسع لمدن أخرى</p>
-                  </div>
-                </div>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400 pl-0.5" />
-              </div>
-            </section>
-
-            {/* Admin Modules Grid (2 Columns) Matching Reference Image */}
-            <section className="grid grid-cols-2 gap-2.5">
-              
-              {/* Item 1: إدارة المنشآت */}
-              <div
-                className="bg-white rounded-2xl p-2.5 border border-[#e8ece7] shadow-sm flex flex-col justify-between cursor-pointer hover:border-amber-300 transition-colors"
-                onClick={() => route("/admin/establishments")}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-[#fdf5e8] text-amber-800 flex items-center justify-center text-sm font-semibold border border-amber-100">
-                      <Store className="w-4 h-4 text-amber-800" />
-                    </div>
-                    <h3 className="text-[12px] font-bold text-slate-800">إدارة المنشآت</h3>
-                  </div>
-                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                </div>
-                <div className="grid grid-cols-4 gap-1 text-[9px] text-center font-bold">
-                  <span className="bg-[#edf6f0] text-emerald-800 py-0.5 rounded-md hover:bg-emerald-100" onClick={(e) => handlePillClick("establishments", "add", e)}>إضافة</span>
-                  <span className="bg-[#eaf3f8] text-sky-800 py-0.5 rounded-md hover:bg-sky-100" onClick={(e) => handlePillClick("establishments", "edit", e)}>تعديل</span>
-                  <span className="bg-[#fdeeed] text-rose-700 py-0.5 rounded-md hover:bg-rose-100" onClick={(e) => handlePillClick("establishments", "delete", e)}>حذف</span>
-                  <span className="bg-[#fcf5e5] text-amber-800 py-0.5 rounded-md hover:bg-amber-100" onClick={(e) => handlePillClick("establishments", "toggle", e)}>تفعيل</span>
-                </div>
-              </div>
-
-              {/* Item 2: إدارة المستخدمين */}
-              <div
-                className="bg-white rounded-2xl p-2.5 border border-[#e8ece7] shadow-sm flex flex-col justify-between cursor-pointer hover:border-emerald-300 transition-colors"
-                onClick={() => route("/admin/users")}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-[#edf6f2] text-[#0c3829] flex items-center justify-center text-sm font-semibold border border-emerald-100">
-                      <UsersRound className="w-4 h-4 text-[#0c3829]" />
-                    </div>
-                    <h3 className="text-[12px] font-bold text-slate-800">إدارة المستخدمين</h3>
-                  </div>
-                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                </div>
-                <div className="grid grid-cols-4 gap-1 text-[9px] text-center font-bold">
-                  <span className="bg-[#edf6f0] text-emerald-800 py-0.5 rounded-md hover:bg-emerald-100" onClick={(e) => handlePillClick("users", "add", e)}>إضافة</span>
-                  <span className="bg-[#eaf3f8] text-sky-800 py-0.5 rounded-md hover:bg-sky-100" onClick={(e) => handlePillClick("users", "edit", e)}>تعديل</span>
-                  <span className="bg-[#fdeeed] text-rose-700 py-0.5 rounded-md hover:bg-rose-100" onClick={(e) => handlePillClick("users", "delete", e)}>حذف</span>
-                  <span className="bg-[#fcf5e5] text-amber-800 py-0.5 rounded-md hover:bg-amber-100" onClick={(e) => handlePillClick("users", "toggle", e)}>تفعيل</span>
-                </div>
-              </div>
-
-              {/* Item 3: إدارة المدن والمناطق */}
-              <div
-                className="bg-white rounded-2xl p-2.5 border border-[#e8ece7] shadow-sm flex flex-col justify-between cursor-pointer hover:border-amber-300 transition-colors"
-                onClick={() => route("/admin/cities")}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-[#fdf5e8] text-amber-800 flex items-center justify-center text-sm font-semibold border border-amber-100">
-                      <MapPin className="w-4 h-4 text-amber-800" />
-                    </div>
-                    <h3 className="text-[11.5px] font-bold text-slate-800">إدارة المدن والمناطق</h3>
-                  </div>
-                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                </div>
-                <div className="grid grid-cols-4 gap-1 text-[9px] text-center font-bold">
-                  <span className="bg-[#edf6f0] text-emerald-800 py-0.5 rounded-md hover:bg-emerald-100" onClick={(e) => handlePillClick("cities", "add", e)}>إضافة</span>
-                  <span className="bg-[#eaf3f8] text-sky-800 py-0.5 rounded-md hover:bg-sky-100" onClick={(e) => handlePillClick("cities", "edit", e)}>تعديل</span>
-                  <span className="bg-[#fdeeed] text-rose-700 py-0.5 rounded-md hover:bg-rose-100" onClick={(e) => handlePillClick("cities", "delete", e)}>حذف</span>
-                  <span className="bg-[#fcf5e5] text-amber-800 py-0.5 rounded-md hover:bg-amber-100" onClick={(e) => handlePillClick("cities", "toggle", e)}>تفعيل</span>
-                </div>
-              </div>
-
-              {/* Item 4: إدارة الأقسام */}
-              <div
-                className="bg-white rounded-2xl p-2.5 border border-[#e8ece7] shadow-sm flex flex-col justify-between cursor-pointer hover:border-emerald-300 transition-colors"
-                onClick={() => route("/admin/categories")}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-[#edf6f2] text-[#0c3829] flex items-center justify-center text-sm font-semibold border border-emerald-100">
-                      <Grid2X2 className="w-4 h-4 text-[#0c3829]" />
-                    </div>
-                    <h3 className="text-[12px] font-bold text-slate-800">إدارة الأقسام</h3>
-                  </div>
-                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                </div>
-                <div className="grid grid-cols-4 gap-1 text-[9px] text-center font-bold">
-                  <span className="bg-[#edf6f0] text-emerald-800 py-0.5 rounded-md hover:bg-emerald-100" onClick={(e) => handlePillClick("categories", "add", e)}>إضافة</span>
-                  <span className="bg-[#eaf3f8] text-sky-800 py-0.5 rounded-md hover:bg-sky-100" onClick={(e) => handlePillClick("categories", "edit", e)}>تعديل</span>
-                  <span className="bg-[#fdeeed] text-rose-700 py-0.5 rounded-md hover:bg-rose-100" onClick={(e) => handlePillClick("categories", "delete", e)}>حذف</span>
-                  <span className="bg-[#fcf5e5] text-amber-800 py-0.5 rounded-md hover:bg-amber-100" onClick={(e) => handlePillClick("categories", "toggle", e)}>تفعيل</span>
-                </div>
-              </div>
-
-              {/* Item 5: الإعلانات */}
-              <div
-                className="bg-white rounded-2xl p-2.5 border border-[#e8ece7] shadow-sm flex flex-col justify-between cursor-pointer hover:border-amber-300 transition-colors"
-                onClick={() => route("/admin/ads")}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-[#fdf5e8] text-amber-800 flex items-center justify-center text-sm font-semibold border border-amber-100">
-                      <Megaphone className="w-4 h-4 text-amber-800" />
-                    </div>
-                    <h3 className="text-[12px] font-bold text-slate-800">الإعلانات</h3>
-                  </div>
-                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                </div>
-                <div className="grid grid-cols-4 gap-1 text-[9px] text-center font-bold">
-                  <span className="bg-[#edf6f0] text-emerald-800 py-0.5 rounded-md hover:bg-emerald-100" onClick={(e) => handlePillClick("ads", "add", e)}>إضافة</span>
-                  <span className="bg-[#eaf3f8] text-sky-800 py-0.5 rounded-md hover:bg-sky-100" onClick={(e) => handlePillClick("ads", "edit", e)}>تعديل</span>
-                  <span className="bg-[#fdeeed] text-rose-700 py-0.5 rounded-md hover:bg-rose-100" onClick={(e) => handlePillClick("ads", "delete", e)}>حذف</span>
-                  <span className="bg-[#fcf5e5] text-amber-800 py-0.5 rounded-md hover:bg-amber-100" onClick={(e) => handlePillClick("ads", "toggle", e)}>تفعيل</span>
-                </div>
-              </div>
-
-              {/* Item 6: أسعار الصرف */}
-              <div
-                className="bg-white rounded-2xl p-2.5 border border-[#e8ece7] shadow-sm flex flex-col justify-between cursor-pointer hover:border-emerald-300 transition-colors"
-                onClick={() => route("/admin/exchange-rates")}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-[#edf6f2] text-[#0c3829] flex items-center justify-center text-sm font-semibold border border-emerald-100">
-                      <Landmark className="w-4 h-4 text-[#0c3829]" />
-                    </div>
-                    <h3 className="text-[12px] font-bold text-slate-800">أسعار الصرف</h3>
-                  </div>
-                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                </div>
-                <div className="grid grid-cols-4 gap-1 text-[9px] text-center font-bold">
-                  <span className="bg-[#edf6f0] text-emerald-800 py-0.5 rounded-md hover:bg-emerald-100" onClick={(e) => handlePillClick("exchange-rates", "add", e)}>إضافة</span>
-                  <span className="bg-[#eaf3f8] text-sky-800 py-0.5 rounded-md hover:bg-sky-100" onClick={(e) => handlePillClick("exchange-rates", "edit", e)}>تعديل</span>
-                  <span className="bg-[#fdeeed] text-rose-700 py-0.5 rounded-md hover:bg-rose-100" onClick={(e) => handlePillClick("exchange-rates", "delete", e)}>حذف</span>
-                  <span className="bg-[#fcf5e5] text-amber-800 py-0.5 rounded-md hover:bg-amber-100" onClick={(e) => handlePillClick("exchange-rates", "toggle", e)}>تفعيل</span>
-                </div>
-              </div>
-
-              {/* Item 7: الإشعارات */}
-              <div
-                className="bg-white rounded-2xl p-2.5 border border-[#e8ece7] shadow-sm flex flex-col justify-between cursor-pointer hover:border-amber-300 transition-colors"
-                onClick={() => route("/admin/notifications")}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-[#fdf5e8] text-amber-800 flex items-center justify-center text-sm font-semibold border border-amber-100">
-                      <Bell className="w-4 h-4 text-amber-800" />
-                    </div>
-                    <h3 className="text-[12px] font-bold text-slate-800">الإشعارات</h3>
-                  </div>
-                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                </div>
-                <div className="grid grid-cols-4 gap-1 text-[9px] text-center font-bold">
-                  <span className="bg-[#edf6f0] text-emerald-800 py-0.5 rounded-md hover:bg-emerald-100" onClick={(e) => handlePillClick("notifications", "add", e)}>إضافة</span>
-                  <span className="bg-[#eaf3f8] text-sky-800 py-0.5 rounded-md hover:bg-sky-100" onClick={(e) => handlePillClick("notifications", "edit", e)}>تعديل</span>
-                  <span className="bg-[#fdeeed] text-rose-700 py-0.5 rounded-md hover:bg-rose-100" onClick={(e) => handlePillClick("notifications", "delete", e)}>حذف</span>
-                  <span className="bg-[#fcf5e5] text-amber-800 py-0.5 rounded-md hover:bg-amber-100" onClick={(e) => handlePillClick("notifications", "toggle", e)}>تفعيل</span>
-                </div>
-              </div>
-
-              {/* Item 8: التقارير */}
-              <div
-                className="bg-white rounded-2xl p-2.5 border border-[#e8ece7] shadow-sm flex flex-col justify-between cursor-pointer hover:border-emerald-300 transition-colors"
-                onClick={() => route("/admin/reports")}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <div className="w-8 h-8 rounded-xl bg-[#edf6f2] text-[#0c3829] flex items-center justify-center text-sm font-semibold border border-emerald-100">
-                      <FileText className="w-4 h-4 text-[#0c3829]" />
-                    </div>
-                    <h3 className="text-[12px] font-bold text-slate-800">التقارير</h3>
-                  </div>
-                  <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                </div>
-                <div className="grid grid-cols-4 gap-1 text-[9px] text-center font-bold">
-                  <span className="bg-[#edf6f0] text-emerald-800 py-0.5 rounded-md hover:bg-emerald-100" onClick={(e) => handlePillClick("reports", "add", e)}>إضافة</span>
-                  <span className="bg-[#eaf3f8] text-sky-800 py-0.5 rounded-md hover:bg-sky-100" onClick={(e) => handlePillClick("reports", "edit", e)}>تعديل</span>
-                  <span className="bg-[#fdeeed] text-rose-700 py-0.5 rounded-md hover:bg-rose-100" onClick={(e) => handlePillClick("reports", "delete", e)}>حذف</span>
-                  <span className="bg-[#fcf5e5] text-amber-800 py-0.5 rounded-md hover:bg-amber-100" onClick={(e) => handlePillClick("reports", "toggle", e)}>تفعيل</span>
-                </div>
-              </div>
-            </section>
-
-            {/* Featured Full-Width Card: إدارة صور التطبيق */}
-            <section
-              className="bg-gradient-to-l from-[#0c3829] to-[#064b3d] text-white rounded-2xl p-3 border border-[#cfa45b]/50 shadow-md flex items-center justify-between gap-2 cursor-pointer hover:brightness-105 transition-all"
-              onClick={() => route("/admin/app-images")}
-            >
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-[#eedab0] text-[#0c3829] flex items-center justify-center shrink-0 shadow-xs">
-                  <Image className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-[13px] font-black text-white">إدارة صور التطبيق</h3>
-                  <p className="text-[10.5px] text-[#e4c485] font-medium">
-                    تغيير، إضافة، حذف، قص وتحسين صور جميع صفحات التطبيق من مكان واحد
-                  </p>
-                </div>
-              </div>
-              <div className="bg-[#eedab0] text-[#0c3829] text-[10px] font-black px-2.5 py-1 rounded-lg shrink-0 flex items-center gap-1">
-                <span>فتح</span>
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </div>
-            </section>
-
-            {/* Item 9: Full-Width Card: إعدادات التطبيق */}
-            <section
-              className="bg-white rounded-2xl p-2.5 border border-[#e8ece7] shadow-sm flex flex-col gap-2 cursor-pointer hover:border-amber-300 transition-colors"
-              onClick={() => route("/admin/settings")}
-            >
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-[#fdf5e8] text-amber-800 flex items-center justify-center text-sm font-semibold border border-amber-100">
-                    <Settings className="w-4 h-4 text-amber-800" />
-                  </div>
-                  <h3 className="text-[12.5px] font-bold text-slate-800">إعدادات التطبيق العامة</h3>
-                </div>
-                <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-              </div>
-              <div className="flex items-center justify-end gap-1 text-[9px] font-bold">
-                <span className="bg-[#edf6f0] text-emerald-800 px-3 py-0.5 rounded-md hover:bg-emerald-100" onClick={(e) => handlePillClick("settings", "add", e)}>إضافة</span>
-                <span className="bg-[#eaf3f8] text-sky-800 px-3 py-0.5 rounded-md hover:bg-sky-100" onClick={(e) => handlePillClick("settings", "edit", e)}>تعديل</span>
-                <span className="bg-[#fdeeed] text-rose-700 px-3 py-0.5 rounded-md hover:bg-rose-100" onClick={(e) => handlePillClick("settings", "delete", e)}>حذف</span>
-                <span className="bg-[#fcf5e5] text-amber-800 px-3 py-0.5 rounded-md hover:bg-amber-100" onClick={(e) => handlePillClick("settings", "toggle", e)}>تفعيل</span>
-              </div>
-            </section>
-
-            {/* Toggle Button to reveal all other departments */}
-            <div className="pt-1">
-              <button
-                type="button"
-                className="w-full py-2 px-3 rounded-xl bg-[#eaf3ee] hover:bg-[#dfebe3] text-[#0c3829] text-[11px] font-bold flex items-center justify-center gap-2 border border-[#cee2d7] transition-colors"
-                onClick={() => setShowMoreModules(!showMoreModules)}
-              >
-                <span>{showMoreModules ? "إخفاء الأقسام الإضافية ▲" : "عرض باقي الأقسام الإدارية (10 أقسام إضافية) ▼"}</span>
-              </button>
-            </div>
-
-            {/* Extended modules */}
-            {showMoreModules && (
-              <section className="grid grid-cols-2 gap-2.5 pt-1 animate-fadeIn">
-                {[
-                  { name: "إدارة المنتجات والأسعار", path: "products", Icon: Package, tone: "amber" },
-                  { name: "إدارة الطلبات وحالاتها", path: "orders", Icon: ShoppingCart, tone: "emerald" },
-                  { name: "إدارة أصحاب المهن", path: "professionals", Icon: Wrench, tone: "amber" },
-                  { name: "طرق الدفع والعمولة 0%", path: "payments", Icon: CircleDollarSign, tone: "emerald" },
-                  { name: "إدارة حراج المستعمل", path: "used", Icon: Box, tone: "amber" },
-                  { name: "السيارات والعقارات", path: "vehicles", Icon: Car, tone: "emerald" },
-                  { name: "برنامج شارك واربح", path: "referrals", Icon: Gift, tone: "amber" },
-                  { name: "الموظفون والصلاحيات", path: "roles", Icon: ShieldCheck, tone: "emerald" },
-                  { name: "الشكاوى والبلاغات", path: "complaints", Icon: MessageCircle, tone: "amber" },
-                  { name: "النسخ الاحتياطي والأمان", path: "backup", Icon: ClipboardList, tone: "emerald" },
-                  { name: "إدارة صور التطبيق", path: "app-images", Icon: Image, tone: "gold" },
-                  { name: "إدارة المظهر والمحتوى الحي", path: "appearance", Icon: Palette, tone: "emerald" },
-                ].map(({ name, path, Icon, tone }) => (
-                  <div
-                    key={path}
-                    className="bg-white rounded-2xl p-2.5 border border-[#e8ece7] shadow-sm flex flex-col justify-between cursor-pointer hover:border-slate-300"
-                    onClick={() => route(`/admin/${path}`)}
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <div className="flex items-center gap-2">
-                        <div className={`w-8 h-8 rounded-xl ${tone === "amber" ? "bg-[#fdf5e8] text-amber-800 border-amber-100" : "bg-[#edf6f2] text-[#0c3829] border-emerald-100"} flex items-center justify-center text-sm font-semibold border`}>
-                          <Icon className="w-4 h-4" />
-                        </div>
-                        <h3 className="text-[11px] font-bold text-slate-800 leading-tight">{name}</h3>
-                      </div>
-                      <ChevronLeft className="w-3.5 h-3.5 text-slate-400" />
-                    </div>
-                    <div className="grid grid-cols-4 gap-1 text-[9px] text-center font-bold">
-                      <span className="bg-[#edf6f0] text-emerald-800 py-0.5 rounded-md hover:bg-emerald-100" onClick={(e) => handlePillClick(path, "add", e)}>إضافة</span>
-                      <span className="bg-[#eaf3f8] text-sky-800 py-0.5 rounded-md hover:bg-sky-100" onClick={(e) => handlePillClick(path, "edit", e)}>تعديل</span>
-                      <span className="bg-[#fdeeed] text-rose-700 py-0.5 rounded-md hover:bg-rose-100" onClick={(e) => handlePillClick(path, "delete", e)}>حذف</span>
-                      <span className="bg-[#fcf5e5] text-amber-800 py-0.5 rounded-md hover:bg-amber-100" onClick={(e) => handlePillClick(path, "toggle", e)}>تفعيل</span>
-                    </div>
-                  </div>
-                ))}
-              </section>
-            )}
-
-            {/* Security Notice */}
-            <div className="p-3 bg-emerald-50/70 border border-emerald-200/60 rounded-2xl text-[10.5px] text-emerald-950 flex items-start gap-2">
-              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-              <div>
-                <strong>نظام محمي برتبة Super Admin:</strong>
-                <p className="mt-0.5 text-emerald-800 leading-relaxed">
-                  الحساب موثق باسم المدير العام <b>ماجد التركي</b>. جميع عمليات الإضافة والتعديل والحذف والتفعيل تسجل بالكامل في سجل التدقيق (Audit Logs) مع حفظ الخادم.
-                </p>
-              </div>
-            </div>
-
-          </div>
-        </main>
-
-        {/* Bottom Navigation Bar */}
-        <AdminBottomNav setRole={setRole} />
-
-        {/* Modal: City Expansion System (Requirement #6) */}
-        {cityModalOpen && (
-          <Modal title="نظام إدارة المدن والتوسع (محافظات ومديريات)" close={() => setCityModalOpen(false)}>
-            <div className="space-y-3.5 text-right" dir="rtl">
-              <div className="p-2.5 bg-[#f0f7f3] border border-[#d2e5da] rounded-xl text-[11px] text-[#0c3829]">
-                <strong>المدينة الحالية النشطة في التطبيق:</strong>
-                <span className="block font-black text-[13px] text-emerald-800 mt-0.5">{activeCity}</span>
-                <small className="text-slate-500">يافع هي المنطقة الافتراضية المفعلة مع جاهزية التوسع لكافة المدن والمناطق دون إعادة بناء التطبيق.</small>
-              </div>
-
-              <div className="space-y-2">
-                <b className="text-[12px] text-slate-800 block">قائمة المدن المسجلة:</b>
-                {cities.map((city) => (
-                  <div
-                    key={city.id}
-                    className={`p-2.5 rounded-xl border flex items-center justify-between text-[11px] ${
-                      city.id === activeCityId ? "bg-emerald-50 border-emerald-300" : "bg-white border-slate-200"
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <strong className="text-[12px]">{city.name}</strong>
-                        {city.id === activeCityId && <span className="bg-emerald-600 text-white text-[9px] px-1.5 py-0.2 rounded-md">المدينة الحالية</span>}
-                        <span className={`text-[9px] px-1.5 py-0.2 rounded-md ${city.active ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}`}>
-                          {city.active ? "نشطة" : "متوقفة"}
-                        </span>
-                      </div>
-                      <p className="text-[10px] text-slate-500 mt-1">المديريات: {city.districts.join("، ")}</p>
-                      <p className="text-[9.5px] text-slate-400">المدير المحلي: {city.localManager}</p>
-                    </div>
-                    <div className="flex flex-col gap-1 shrink-0">
-                      {city.id !== activeCityId && city.active && (
-                        <button
-                          type="button"
-                          className="bg-[#0c3829] text-white text-[10px] px-2 py-1 rounded-lg font-bold"
-                          onClick={() => switchActiveCity(city.id)}
-                        >
-                          تعيين كحالية
-                        </button>
-                      )}
-                      {city.id !== "yafa" && (
-                        <button
-                          type="button"
-                          className={`text-[9.5px] px-2 py-0.5 rounded-lg border font-bold ${
-                            city.active ? "border-rose-300 text-rose-700 bg-rose-50" : "border-emerald-300 text-emerald-700 bg-emerald-50"
-                          }`}
-                          onClick={() => toggleCityActive(city.id)}
-                        >
-                          {city.active ? "تعطيل" : "تفعيل"}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Form to Add New City */}
-              <form onSubmit={handleAddCity} className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-2 mt-3">
-                <b className="text-[11.5px] text-slate-800 block">إضافة مدينة / محافظة جديدة:</b>
-                <input
-                  value={newCityName}
-                  onChange={(e) => setNewCityName(e.target.value)}
-                  placeholder="اسم المدينة (مثال: شبوة، المهرة، تعز)"
-                  className="w-full text-xs p-2 rounded-lg border border-slate-300"
-                  required
-                />
-                <textarea
-                  value={newDistricts}
-                  onChange={(e) => setNewDistricts(e.target.value)}
-                  placeholder="المديريات التابعة (افصل بينها بفواصل أو أسطر)"
-                  className="w-full text-xs p-2 rounded-lg border border-slate-300 h-14"
-                />
-                <input
-                  value={newManager}
-                  onChange={(e) => setNewManager(e.target.value)}
-                  placeholder="المدير المحلي المعين (اختياري)"
-                  className="w-full text-xs p-2 rounded-lg border border-slate-300"
-                />
-                <Button type="submit" kind="gold" className="w-full text-xs py-1.5">
-                  <Plus className="w-4 h-4" /> حفظ وإضافة المدينة
-                </Button>
-              </form>
-            </div>
-          </Modal>
-        )}
-
-        {/* Modal: Admin Profile & Verification */}
-        {adminProfileOpen && (
-          <Modal title="معلومات مدير عام النظام (Super Admin)" close={() => setAdminProfileOpen(false)}>
-            <div className="space-y-3 text-right" dir="rtl">
-              <div className="text-center p-3 bg-emerald-50 rounded-2xl border border-emerald-200">
-                <div className="w-14 h-14 rounded-full bg-[#eedab0] mx-auto flex items-center justify-center text-[#0e3b2b] mb-2 shadow-sm">
-                  <Crown className="w-7 h-7 text-[#0e3b2b]" />
-                </div>
-                <h3 className="text-base font-bold text-[#0c3829]">المدير: ماجد التركي</h3>
-                <p className="text-xs text-emerald-800 font-semibold mt-0.5">الصلاحية: مدير عام النظام (Super Admin)</p>
-                <span className="inline-block bg-emerald-200 text-emerald-900 text-[10px] px-2.5 py-0.5 rounded-full font-bold mt-1.5">
-                  موثق في Firebase Authentication
-                </span>
-              </div>
-
-              <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-1">
-                <div><b>البريد المعتمد:</b> <span className="font-mono text-slate-700">majdaltrki8@gmail.com</span></div>
-                <div><b>معرّف الخادم (UID):</b> <span className="font-mono text-[10px] text-slate-500">{auth.currentUser?.uid || "جلسة إدارية موثقة"}</span></div>
-                <div><b>العمولة المعتمدة:</b> <span className="text-emerald-700 font-bold">0 ريال يمني (0%)</span></div>
-                <div><b>المدينة التشغيلية:</b> <span className="text-[#0c3829] font-bold">{activeCity}</span></div>
-              </div>
-
-              <div className="flex gap-2 pt-2">
-                <Button kind="outline" className="flex-1 text-xs" onClick={() => { setAdminProfileOpen(false); route("/admin/audit"); }}>
-                  <ClipboardList className="w-4 h-4" /> سجل التدقيق
-                </Button>
-                <Button
-                  kind="danger"
-                  className="flex-1 text-xs"
-                  onClick={async () => {
-                    await clearServerAndFirebaseSession();
-                    setRole(null);
-                    safeStorage.removeItem("yafa-role");
-                    if (typeof document !== "undefined") {
-                      document.cookie = "yafa-role=; path=/; max-age=0; SameSite=Lax";
-                    }
-                    toastMessage("تم تسجيل الخروج بنجاح");
-                    setAdminProfileOpen(false);
-                    route("/entry");
-                  }}
-                >
-                  <LogOut className="w-4 h-4" /> تسجيل الخروج
-                </Button>
-              </div>
-            </div>
-          </Modal>
-        )}
-
-      </div>
-    </div>
-  );
-}
-
-// -------------------------------------------------------------
-// Component: AdminSectionDetailView
-// Dedicated mobile & desktop view for all 18 sections
-// With real Add, Edit, Delete (safe confirm), Toggle, Search, Sort & Audit logging
-// -------------------------------------------------------------
-const sectionFirestoreMap: Record<string, string> = {
-  establishments: "establishments",
-  stores: "establishments",
-  users: "users",
-  products: "products",
-  orders: "orders",
-  ads: "advertisements",
-  used: "usedAds",
-  vehicles: "usedAds",
-  notifications: "notifications",
-  categories: "categories",
-  cities: "cities",
-  roles: "roles",
-  complaints: "complaints",
-  referrals: "referrals",
-  professionals: "professionals",
-  audit: "auditLogs",
-};
-
-const PROTECTED_ADMIN_COLLECTIONS = new Set(["users", "orders", "complaints", "roles", "referrals", "auditLogs"]);
-const IMAGE_CAPABLE_SECTIONS = new Set(["establishments", "stores", "products", "categories", "ads", "used", "vehicles", "professionals"]);
-const ORDERABLE_SECTIONS = new Set(["establishments", "stores", "categories", "ads", "products"]);
-
-function AdminSectionDetailView({ section, setRole }: { section: string; setRole: (r: Role) => void }) {
-  const [items, setItems] = useState<AdminRecordItem[]>([]);
-  const [queryText, setQueryText] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("الكل");
-  const [sortBy, setSortBy] = useState<"name" | "date" | "status" | "order">(
-    ORDERABLE_SECTIONS.has(section) ? "order" : "date",
-  );
-  const [activeModal, setActiveModal] = useState<"add" | "edit" | "delete" | null>(null);
-  const [selectedItem, setSelectedItem] = useState<AdminRecordItem | null>(null);
-  const [actionHint, setActionHint] = useState("");
-  const [savingRecord, setSavingRecord] = useState(false);
-
-  // Form states for Add / Edit
-  const [formTitle, setFormTitle] = useState("");
-  const [formDetail, setFormDetail] = useState("");
-  const [formStatus, setFormStatus] = useState<AdminRecordItem["status"]>("نشط");
-  const [formImage, setFormImage] = useState("");
-  const [formFile, setFormFile] = useState<File | null>(null);
-  const [formPreviewUrl, setFormPreviewUrl] = useState("");
-
-  const [metaTitle, metaSubtitle] = adminMeta[section] || [section, "إدارة سجلات المنصة"];
-  const fsCollection = sectionFirestoreMap[section];
-  const isReadOnlyAudit = section === "audit";
-  const supportsImages = IMAGE_CAPABLE_SECTIONS.has(section);
-  const supportsOrdering = ORDERABLE_SECTIONS.has(section);
-
-  const clearPendingImage = () => {
-    if (formPreviewUrl && formPreviewUrl.startsWith("blob:")) {
-      URL.revokeObjectURL(formPreviewUrl);
-    }
-    setFormFile(null);
-    setFormPreviewUrl("");
-  };
-
-  const handlePickRecordImage = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith("image/")) return toastMessage("اختر ملف صورة صالحاً (JPG / PNG / WebP)");
-    if (file.size > 15_000_000) return toastMessage("حجم الصورة يتجاوز الحد المسموح (15MB)");
-    if (formPreviewUrl && formPreviewUrl.startsWith("blob:")) {
-      URL.revokeObjectURL(formPreviewUrl);
-    }
-    setFormFile(file);
-    setFormPreviewUrl(URL.createObjectURL(file));
-  };
-
-  // Sync live Firestore documents on section load (after Firebase Auth readiness)
-  useEffect(() => {
-    setItems(loadAdminSectionData(section));
-    if (!fsCollection) return;
-    let active = true;
-    let unsub: (() => void) | null = null;
-    let authUnsub: (() => void) | null = null;
-
-    const attachListener = () => {
-      if (!active || unsub) return;
-      unsub = onSnapshot(
-        collection(db, fsCollection),
-        (snap) => {
-          if (!active || snap.empty) return;
-          const cloudRows: AdminRecordItem[] = snap.docs.map((d, idx) => {
-            const data = d.data() as any;
-            const statusVal: AdminRecordItem["status"] =
-              data.status === "متوقف" || data.status === "مرفوضة" || data.approved === false
-                ? (data.approved === false && !data.status ? "قيد المراجعة" : data.status || "قيد المراجعة")
-                : data.approved === true && (!data.status || data.status === "قيد المراجعة")
-                ? "معتمدة"
-                : data.status || "نشط";
-            const imgVal =
-              data.image ||
-              data.imageUrl ||
-              data.logo ||
-              data.coverImage ||
-              (Array.isArray(data.images) && data.images[0]) ||
-              "";
-            return {
-              id: d.id,
-              title:
-                section === "audit"
-                  ? `${data.action || "إجراء"} — ${data.section || ""}`
-                  : data.title || data.name || data.customerName || d.id,
-              detail:
-                section === "audit"
-                  ? `${data.target || ""} · بواسطة: ${data.admin || data.adminEmail || "الإدارة"}`
-                  : data.detail ||
-                    [data.specialty, data.district, data.activity, data.phone, data.email, data.price ? `${data.price} ر.ي` : ""]
-                      .filter(Boolean)
-                      .join(" · ") ||
-                    "سجل متزامن مع Firestore",
-              status: statusVal,
-              image: typeof imgVal === "string" ? imgVal : undefined,
-              order: typeof data.order === "number" ? data.order : idx + 1,
-              date:
-                data.date ||
-                (data.timestamp || data.createdAt
-                  ? new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(
-                      new Date(data.timestamp || data.createdAt),
-                    )
-                  : "اليوم"),
-            };
-          });
-          setItems((prev) => {
-            const map = new Map(prev.map((p) => [p.id, p]));
-            cloudRows.forEach((r) => map.set(r.id, r));
-            const merged = Array.from(map.values());
-            if (section !== "audit") saveAdminSectionData(section, merged);
-            return merged;
-          });
-        },
-        (err) => {
-          logFirestoreError(err, OperationType.LIST, fsCollection);
-        },
-      );
-    };
-
-    const initListener = async () => {
-      try {
-        if (typeof auth.authStateReady === "function") {
-          await auth.authStateReady();
-        }
-        if (!active) return;
-        if (PROTECTED_ADMIN_COLLECTIONS.has(fsCollection)) {
-          if (auth.currentUser) {
-            const check = await verifyFirebaseAdminAuthority();
-            if (active && check.isAdmin) attachListener();
-          } else {
-            authUnsub = onAuthStateChanged(auth, async (fbUser) => {
-              if (!active || !fbUser) return;
-              const check = await verifyFirebaseAdminAuthority();
-              if (active && check.isAdmin) attachListener();
-            });
-          }
-        } else {
-          attachListener();
-        }
-      } catch (err) {
-        logFirestoreError(err, OperationType.LIST, fsCollection);
-      }
-    };
-
-    void initListener();
-
-    return () => {
-      active = false;
-      if (unsub) unsub();
-      if (authUnsub) authUnsub();
-    };
-  }, [section, fsCollection]);
-
-  // Check URL params for action (add / edit / delete / toggle)
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      const search = new URLSearchParams(window.location.search);
-      const action = search.get("action");
-      setActionHint("");
-      if (isReadOnlyAudit) return;
-      if (action === "add") {
-        setFormTitle("");
-        setFormDetail("");
-        setFormStatus("نشط");
-        setFormImage("");
-        clearPendingImage();
-        setActiveModal("add");
-      } else if (action === "edit") {
-        setActionHint("اختر أي سجل أدناه ثم اضغط زر «تعديل» لحفظ التعديلات.");
-      } else if (action === "delete") {
-        setActionHint("اختر أي سجل أدناه ثم اضغط زر «حذف» لإزالته بشكل آمن.");
-      } else if (action === "toggle") {
-        setActionHint("اختر أي سجل أدناه ثم اضغط «تفعيل / اعتماد» أو «تعطيل».");
-      }
-    }
-  }, [section, isReadOnlyAudit]);
-
-  const filteredAndSortedItems = useMemo(() => {
-    return items
-      .filter((item) => {
-        const matchesQuery =
-          !queryText.trim() ||
-          item.title.toLowerCase().includes(queryText.toLowerCase()) ||
-          item.detail.toLowerCase().includes(queryText.toLowerCase()) ||
-          item.id.toLowerCase().includes(queryText.toLowerCase());
-        const matchesStatus = statusFilter === "الكل" || item.status === statusFilter;
-        return matchesQuery && matchesStatus;
-      })
-      .sort((a, b) => {
-        if (sortBy === "order") return (a.order ?? 9999) - (b.order ?? 9999);
-        if (sortBy === "name") return a.title.localeCompare(b.title);
-        if (sortBy === "status") return a.status.localeCompare(b.status);
-        return b.id.localeCompare(a.id);
-      });
-  }, [items, queryText, statusFilter, sortBy]);
-
-  const syncRecordToFirestore = async (
-    item: AdminRecordItem,
-    op: "save" | "delete",
-    approvedFlag?: boolean,
-    isNew = false,
-  ): Promise<boolean> => {
-    if (!fsCollection || isReadOnlyAudit) return true;
-    const authority = await verifyFirebaseAdminAuthority();
-    if (!authority.isAdmin) {
-      toastMessage(authority.reason || "يتطلب الحفظ السحابي جلسة مدير موثقة في Firebase");
-      return false;
-    }
-
-    try {
-      if (op === "delete") {
-        await deleteDoc(doc(db, fsCollection, item.id));
-        return true;
-      }
-
-      const nowIso = new Date().toISOString();
-      const isApproved =
-        typeof approvedFlag === "boolean"
-          ? approvedFlag
-          : item.status === "نشط" || item.status === "معتمدة";
-
-      const payload: Record<string, any> = {
-        id: item.id,
-        title: item.title,
-        name: item.title,
-        detail: item.detail,
-        status: item.status,
-        active: item.status === "نشط" || item.status === "معتمدة",
-        updatedAt: nowIso,
-      };
-      if (typeof item.order === "number") payload.order = item.order;
-      if (typeof approvedFlag === "boolean") payload.approved = approvedFlag;
-      if (item.image) {
-        payload.image = item.image;
-        payload.imageUrl = item.image;
-        if (fsCollection === "establishments") payload.logo = item.image;
-        if (fsCollection === "products") payload.images = [item.image];
-      }
-
-      if (fsCollection === "establishments") {
-        payload.approved = isApproved;
-        if (isNew) {
-          payload.ownerId = authority.uid || "admin";
-          payload.district = "لبعوس";
-          payload.activity = item.detail || "متجر تجاري";
-          payload.createdAt = nowIso;
-        }
-      } else if (fsCollection === "products") {
-        payload.approved = isApproved;
-        if (isNew) {
-          payload.ownerId = authority.uid || "admin";
-          payload.establishmentId = "yafa-official";
-          payload.price = 0;
-          payload.createdAt = nowIso;
-        }
-      } else if (fsCollection === "usedAds") {
-        payload.approved = isApproved;
-        if (isNew) {
-          payload.ownerId = authority.uid || "admin";
-          payload.sellerId = authority.uid || "admin";
-          payload.createdAt = nowIso;
-        }
-      } else if (fsCollection === "professionals" && isNew) {
-        payload.specialty = item.detail || "خدمات فنية";
-        payload.phone = "770000000";
-        payload.district = "لبعوس";
-        payload.workLocation = "يافع";
-        payload.approved = isApproved;
-        payload.createdAt = nowIso;
-      } else if (fsCollection === "cities" && isNew) {
-        payload.districts = ["المركز الرئيسي"];
-        payload.localManager = "بانتظار التعيين";
-        payload.storesCount = 0;
-      }
-
-      await setDoc(doc(db, fsCollection, item.id), payload, { merge: true });
-      return true;
-    } catch (err) {
-      logFirestoreError(err, op === "delete" ? OperationType.DELETE : OperationType.WRITE, `${fsCollection}/${item.id}`);
-      toastMessage("تعذر حفظ التغيير في قاعدة بيانات Firestore — تحقق من الصلاحيات");
-      return false;
-    }
-  };
-
-  const resolveEditedImageUrl = async (recordId: string, existingUrl: string): Promise<string> => {
-    if (!formFile) return existingUrl;
-    const authority = await verifyFirebaseAdminAuthority();
-    if (!authority.isAdmin || !authority.uid) {
-      throw new Error(authority.reason || "يرجى تسجيل الدخول بحساب المدير العام لرفع الصور إلى Firebase Storage");
-    }
-    const compressed = await compressImageFileToBlob(formFile);
-    const folder = fsCollection || section;
-    const storageRef = ref(storage, `${folder}/${recordId}/image_${Date.now()}.webp`);
-    const snapshot = await uploadBytes(storageRef, compressed.blob, {
-      contentType: compressed.blob.type || "image/webp",
-      customMetadata: { ownerId: authority.uid, section },
-    });
-    return await getDownloadURL(snapshot.ref);
-  };
-
-  const handleSaveAdd = async (e: FormEvent) => {
-    e.preventDefault();
-    if (isReadOnlyAudit || savingRecord) return;
-    if (!formTitle.trim()) return toastMessage("يرجى إدخال العنوان");
-    const newId = `${section.slice(0, 3).toUpperCase()}-${Date.now().toString().slice(-4)}`;
-    setSavingRecord(true);
-    try {
-      const uploadedImage = supportsImages && formFile ? await resolveEditedImageUrl(newId, formImage.trim()) : formImage.trim();
-      const newItem: AdminRecordItem = {
-        id: newId,
-        title: formTitle.trim(),
-        detail: formDetail.trim() || "بيانات معتمدة من الإدارة العامة",
-        status: formStatus,
-        image: uploadedImage || undefined,
-        order: items.length + 1,
-        date: new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(new Date()),
-      };
-      const synced = await syncRecordToFirestore(newItem, "save", newItem.status === "نشط" || newItem.status === "معتمدة", true);
-      if (!synced) return;
-      const next = [newItem, ...items];
-      setItems(next);
-      saveAdminSectionData(section, next);
-      recordAdminAudit("إضافة سجل جديد", metaTitle, `إضافة: ${newItem.title} (${newItem.id})`);
-      toastMessage(`تمت إضافة ${newItem.title} وحفظه بنجاح`);
-      clearPendingImage();
-      setActiveModal(null);
-    } catch (err: any) {
-      toastMessage(err?.message || "تعذر رفع الصورة أو حفظ السجل");
-    } finally {
-      setSavingRecord(false);
-    }
-  };
-
-  const handleSaveEdit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (isReadOnlyAudit || !selectedItem || !formTitle.trim() || savingRecord) return;
-    setSavingRecord(true);
-    try {
-      const uploadedImage = supportsImages && formFile
-        ? await resolveEditedImageUrl(selectedItem.id, formImage || selectedItem.image || "")
-        : (formImage || selectedItem.image || "");
-      const updatedItem: AdminRecordItem = {
-        ...selectedItem,
-        title: formTitle.trim(),
-        detail: formDetail.trim() || selectedItem.detail,
-        status: formStatus,
-        image: uploadedImage || undefined,
-        date: new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(new Date()),
-      };
-      const synced = await syncRecordToFirestore(updatedItem, "save", updatedItem.status === "نشط" || updatedItem.status === "معتمدة");
-      if (!synced) return;
-      const next = items.map((it) => (it.id === selectedItem.id ? updatedItem : it));
-      setItems(next);
-      saveAdminSectionData(section, next);
-      recordAdminAudit("تعديل سجل", metaTitle, `تعديل: ${formTitle.trim()} (${selectedItem.id})`);
-      toastMessage(`تم حفظ تعديلات ${formTitle.trim()} بنجاح`);
-      clearPendingImage();
-      setActiveModal(null);
-      setSelectedItem(null);
-    } catch (err: any) {
-      toastMessage(err?.message || "تعذر حفظ التعديلات");
-    } finally {
-      setSavingRecord(false);
-    }
-  };
-
-  const handleConfirmDelete = async () => {
-    if (isReadOnlyAudit || !selectedItem || savingRecord) return;
-    setSavingRecord(true);
-    try {
-      const synced = await syncRecordToFirestore(selectedItem, "delete");
-      if (!synced) return;
-      const next = items.filter((it) => it.id !== selectedItem.id);
-      setItems(next);
-      saveAdminSectionData(section, next);
-      recordAdminAudit("حذف آمن لسجل", metaTitle, `حذف: ${selectedItem.title} (${selectedItem.id})`);
-      toastMessage(`تم حذف ${selectedItem.title} بشكل آمن`);
-      setActiveModal(null);
-      setSelectedItem(null);
-    } finally {
-      setSavingRecord(false);
-    }
-  };
-
-  const handleToggleStatus = async (item: AdminRecordItem) => {
-    if (isReadOnlyAudit || savingRecord) return;
-    setSavingRecord(true);
-    try {
-      const nextStatus: AdminRecordItem["status"] = item.status === "نشط" || item.status === "معتمدة" ? "متوقف" : "نشط";
-      const updatedItem = { ...item, status: nextStatus };
-      const synced = await syncRecordToFirestore(updatedItem, "save", nextStatus === "نشط");
-      if (!synced) return;
-      const next = items.map((it) => (it.id === item.id ? updatedItem : it));
-      setItems(next);
-      saveAdminSectionData(section, next);
-      recordAdminAudit(nextStatus === "نشط" ? "تفعيل سجل" : "تعطيل سجل", metaTitle, `تغيير حالة: ${item.title} إلى ${nextStatus}`);
-      toastMessage(`تم ${nextStatus === "نشط" ? "تفعيل" : "تعطيل"} ${item.title}`);
-    } finally {
-      setSavingRecord(false);
-    }
-  };
-
-  const handleApproveReject = async (item: AdminRecordItem, approve: boolean) => {
-    if (isReadOnlyAudit || savingRecord) return;
-    setSavingRecord(true);
-    try {
-      const nextStatus: AdminRecordItem["status"] = approve ? "معتمدة" : "مرفوضة";
-      const updatedItem = { ...item, status: nextStatus };
-      const synced = await syncRecordToFirestore(updatedItem, "save", approve);
-      if (!synced) return;
-      const next = items.map((it) => (it.id === item.id ? updatedItem : it));
-      setItems(next);
-      saveAdminSectionData(section, next);
-      recordAdminAudit(approve ? "اعتماد رسمي" : "رفض طلب", metaTitle, `${approve ? "اعتماد" : "رفض"}: ${item.title} (${item.id})`);
-      toastMessage(approve ? `تم اعتماد ${item.title} ونشره` : `تم رفض ${item.title}`);
-    } finally {
-      setSavingRecord(false);
-    }
-  };
-
-  const handleMoveOrder = async (item: AdminRecordItem, direction: -1 | 1) => {
-    if (!supportsOrdering || isReadOnlyAudit || savingRecord) return;
-    const ordered = [...items].sort((a, b) => (a.order ?? 9999) - (b.order ?? 9999));
-    const idx = ordered.findIndex((it) => it.id === item.id);
-    const targetIdx = idx + direction;
-    if (idx < 0 || targetIdx < 0 || targetIdx >= ordered.length) return;
-    [ordered[idx], ordered[targetIdx]] = [ordered[targetIdx], ordered[idx]];
-    const normalized = ordered.map((it, i) => ({ ...it, order: i + 1 }));
-    setSavingRecord(true);
-    try {
-      const okA = await syncRecordToFirestore(normalized[idx], "save");
-      const okB = await syncRecordToFirestore(normalized[targetIdx], "save");
-      if (!okA || !okB) return;
-      setItems(normalized);
-      saveAdminSectionData(section, normalized);
-      setSortBy("order");
-      recordAdminAudit("تعديل ترتيب السجلات", metaTitle, `تغيير ترتيب: ${item.title}`);
-      toastMessage(`تم تحديث ترتيب ${item.title}`);
-    } finally {
-      setSavingRecord(false);
-    }
-  };
-
-  const openEdit = (item: AdminRecordItem) => {
-    clearPendingImage();
-    setSelectedItem(item);
-    setFormTitle(item.title);
-    setFormDetail(item.detail);
-    setFormStatus(item.status);
-    setFormImage(item.image || "");
-    setActiveModal("edit");
-  };
-
-  const openDelete = (item: AdminRecordItem) => {
-    setSelectedItem(item);
-    setActiveModal("delete");
-  };
-
-  const exportSectionCSV = () => {
-    const header = ["المعرف", "العنوان", "التفاصيل", "الحالة", "التاريخ"];
-    const rows = items.map((it) => [it.id, it.title, it.detail, it.status, it.date]);
-    const csvContent = [header, ...rows].map((row) => row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(",")).join("\n");
-    const blob = new Blob([`\uFEFF${csvContent}`], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `yafaone-${section}-${Date.now()}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-    toastMessage(`تم تصدير سجلات ${metaTitle} بنجاح`);
-  };
-
-  return (
-    <div className="min-h-screen bg-[#121615] flex items-center justify-center p-0 md:p-6 text-slate-800 antialiased font-sans select-none" dir="rtl">
-      <div className="relative w-full max-w-[430px] min-h-screen md:min-h-[915px] md:h-[915px] bg-[#f5f8f5] overflow-y-auto overflow-x-hidden md:rounded-[52px] shadow-2xl flex flex-col justify-between border-4 border-black/40">
-        
-        {/* Top Header */}
-        <header className="sticky top-0 z-40 bg-[#0c3829] text-white p-3.5 shadow-md flex items-center justify-between">
-          <button
-            type="button"
-            className="flex items-center gap-1 text-[#e4c485] font-bold text-xs hover:text-white"
-            onClick={() => route("/admin/dashboard")}
-          >
-            <ChevronLeft className="w-4 h-4 transform rotate-180" />
-            <span>لوحة الإدارة</span>
-          </button>
-          <div className="text-center">
-            <h1 className="text-sm font-extrabold text-white">{metaTitle}</h1>
-            <span className="text-[10px] text-[#e4c485]">المدير: ماجد التركي</span>
-          </div>
-          <button
-            type="button"
-            className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white"
-            onClick={() => route("/admin/dashboard")}
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </header>
-
-        {/* Content Body */}
-        <main className="flex-1 p-3.5 pb-28 space-y-3">
-          
-          {/* Subtitle & Badge */}
-          <div className="flex items-center justify-between px-1">
-            <p className="text-[11px] text-slate-500 font-medium max-w-[70%]">{metaSubtitle}</p>
-            <span className="bg-[#fcf5e5] text-amber-800 border border-amber-200 text-[10px] font-bold px-2 py-0.5 rounded-lg">
-              {filteredAndSortedItems.length} سجل
-            </span>
-          </div>
-
-          {/* Action hint banner when opened from dashboard pill */}
-          {actionHint && (
-            <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 font-semibold flex items-center justify-between gap-2">
-              <span>{actionHint}</span>
-              <button type="button" onClick={() => setActionHint("")}><X className="w-3.5 h-3.5" /></button>
-            </div>
-          )}
-
-          {/* Search Bar */}
-          <div className="relative">
-            <Search className="w-4 h-4 absolute right-3 top-3 text-slate-400" />
-            <input
-              value={queryText}
-              onChange={(e) => setQueryText(e.target.value)}
-              placeholder={`البحث في ${metaTitle}...`}
-              className="w-full text-xs pr-9 pl-3 py-2 bg-white rounded-xl border border-slate-200 shadow-xs focus:border-[#0c3829] outline-none"
-            />
-          </div>
-
-          {/* Action Bar (Add, Sort, Export) */}
-          <div className="flex items-center justify-between gap-2">
-            {!isReadOnlyAudit ? (
-              <Button
-                kind="gold"
-                className="flex-1 text-xs py-1.5 h-9"
-                onClick={() => {
-                  setFormTitle("");
-                  setFormDetail("");
-                  setFormStatus("نشط");
-                  setFormImage("");
-                  clearPendingImage();
-                  setActiveModal("add");
-                }}
-              >
-                <Plus className="w-4 h-4" /> إضافة جديد
-              </Button>
-            ) : (
-              <div className="flex-1 text-[11px] font-bold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
-                سجل تدقيق محمي (للقراءة فقط)
-              </div>
-            )}
-            <div className="flex gap-1.5">
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as any)}
-                className="text-[10.5px] font-bold p-1.5 rounded-xl border border-slate-200 bg-white"
-              >
-                {supportsOrdering && <option value="order">الترتيب</option>}
-                <option value="date">الأحدث</option>
-                <option value="name">الاسم</option>
-                <option value="status">الحالة</option>
-              </select>
-              <button
-                type="button"
-                className="p-2 bg-white border border-slate-200 rounded-xl text-slate-700 hover:bg-slate-50 text-[10px]"
-                onClick={exportSectionCSV}
-                title="تصدير CSV"
-              >
-                <Download className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Status Filter Tabs */}
-          <div className="flex gap-1 overflow-x-auto pb-1 text-[10px] font-bold">
-            {["الكل", "نشط", "قيد المراجعة", "معتمدة", "معلق", "متوقف", "مرفوضة"].map((st) => (
-              <button
-                key={st}
-                type="button"
-                className={`px-2.5 py-1 rounded-lg border shrink-0 transition-colors ${
-                  statusFilter === st
-                    ? "bg-[#0c3829] text-white border-[#0c3829]"
-                    : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                }`}
-                onClick={() => setStatusFilter(st)}
-              >
-                {st}
-              </button>
-            ))}
-          </div>
-
-          {/* Records List */}
-          <div className="space-y-2">
-            {filteredAndSortedItems.length ? (
-              filteredAndSortedItems.map((item) => (
-                <article
-                  key={item.id}
-                  className="bg-white p-3 rounded-2xl border border-slate-200 shadow-xs flex flex-col justify-between gap-2"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      {supportsImages && item.image && (
-                        <img
-                          src={item.image}
-                          alt={item.title}
-                          className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0 bg-slate-100"
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <strong className="text-xs text-slate-900">{item.title}</strong>
-                          <span className="text-[9px] font-mono text-slate-400">({item.id})</span>
-                        </div>
-                        <p className="text-[10.5px] text-slate-500 mt-0.5">{item.detail}</p>
-                        <small className="text-[9px] text-slate-400 block mt-1">تاريخ: {item.date}</small>
-                      </div>
-                    </div>
-                    <span
-                      className={`text-[9.5px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
-                        item.status === "نشط" || item.status === "معتمدة"
-                          ? "bg-emerald-100 text-emerald-800"
-                          : item.status === "قيد المراجعة" || item.status === "معلق"
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-rose-100 text-rose-800"
-                      }`}
-                    >
-                      {item.status}
-                    </span>
-                  </div>
-
-                  {/* Actions Row */}
-                  {!isReadOnlyAudit && (
-                    <div className="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-slate-100">
-                      {supportsOrdering && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={savingRecord}
-                            onClick={() => handleMoveOrder(item, -1)}
-                            title="تقديم للأعلى"
-                            className="p-1 rounded-md bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:opacity-50"
-                          >
-                            <ArrowUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={savingRecord}
-                            onClick={() => handleMoveOrder(item, 1)}
-                            title="تأخير للأسفل"
-                            className="p-1 rounded-md bg-slate-100 text-slate-700 hover:bg-slate-200 disabled:opacity-50"
-                          >
-                            <ArrowDown className="w-3 h-3" />
-                          </button>
-                        </>
-                      )}
-                      {supportsImages && (
-                        <button
-                          type="button"
-                          disabled={savingRecord}
-                          className="px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-bold hover:bg-amber-100 flex items-center gap-1 disabled:opacity-50"
-                          onClick={() => openEdit(item)}
-                        >
-                          <Image className="w-3 h-3" />
-                          <span>تغيير الصورة</span>
-                        </button>
-                      )}
-                      {(section === "establishments" || section === "stores" || section === "used" || section === "vehicles" || section === "referrals" || section === "professionals") && item.status !== "معتمدة" && (
-                        <button
-                          type="button"
-                          disabled={savingRecord}
-                          className="px-2.5 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-bold hover:bg-emerald-700 flex items-center gap-1 disabled:opacity-50"
-                          onClick={() => handleApproveReject(item, true)}
-                        >
-                          <Check className="w-3 h-3" />
-                          <span>اعتماد</span>
-                        </button>
-                      )}
-                      {(section === "establishments" || section === "stores" || section === "used" || section === "vehicles" || section === "referrals" || section === "professionals") && item.status !== "مرفوضة" && (
-                        <button
-                          type="button"
-                          disabled={savingRecord}
-                          className="px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-bold hover:bg-amber-100 flex items-center gap-1 disabled:opacity-50"
-                          onClick={() => handleApproveReject(item, false)}
-                        >
-                          <X className="w-3 h-3" />
-                          <span>رفض</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={savingRecord}
-                        className="px-2.5 py-0.5 rounded-md bg-[#edf6f0] text-emerald-800 text-[10px] font-bold hover:bg-emerald-100 flex items-center gap-1 disabled:opacity-50"
-                        onClick={() => handleToggleStatus(item)}
-                      >
-                        <Check className="w-3 h-3" />
-                        <span>{item.status === "نشط" || item.status === "معتمدة" ? "تعطيل" : "تفعيل"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingRecord}
-                        className="px-2.5 py-0.5 rounded-md bg-[#eaf3f8] text-sky-800 text-[10px] font-bold hover:bg-sky-100 flex items-center gap-1 disabled:opacity-50"
-                        onClick={() => openEdit(item)}
-                      >
-                        <Pencil className="w-3 h-3" />
-                        <span>تعديل</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={savingRecord}
-                        className="px-2.5 py-0.5 rounded-md bg-[#fdeeed] text-rose-700 text-[10px] font-bold hover:bg-rose-100 flex items-center gap-1 disabled:opacity-50"
-                        onClick={() => openDelete(item)}
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>حذف</span>
-                      </button>
-                    </div>
-                  )}
-                </article>
-              ))
-            ) : (
-              <div className="p-8 text-center bg-white rounded-2xl border border-slate-200 text-slate-500 space-y-2">
-                <Box className="w-8 h-8 text-amber-600 mx-auto" />
-                <h4 className="text-xs font-bold">لا توجد سجلات مطابقة</h4>
-                <p className="text-[10px]">يمكنك إضافة سجل جديد أو مسح معايير البحث.</p>
-                <Button kind="outline" className="text-xs mx-auto" onClick={() => { setQueryText(""); setStatusFilter("الكل"); }}>
-                  عرض جميع السجلات
-                </Button>
-              </div>
-            )}
-          </div>
-        </main>
-
-        {/* Bottom Navigation */}
-        <AdminBottomNav setRole={setRole} />
-
-        {/* Modal: Add Record */}
-        {activeModal === "add" && (
-          <Modal title={`إضافة سجل جديد في ${metaTitle}`} close={() => setActiveModal(null)}>
-            <form onSubmit={handleSaveAdd} className="space-y-3 text-right" dir="rtl">
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">الاسم أو العنوان *</label>
-                <input
-                  value={formTitle}
-                  onChange={(e) => setFormTitle(e.target.value)}
-                  placeholder="مثال: منشأة جديدة / صنف جديد"
-                  className="w-full text-xs p-2 rounded-xl border border-slate-300"
-                  required
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">التفاصيل أو الوصف *</label>
-                <textarea
-                  value={formDetail}
-                  onChange={(e) => setFormDetail(e.target.value)}
-                  placeholder="أدخل التفاصيل والمنطقة والبيانات التوضيحية"
-                  className="w-full text-xs p-2 rounded-xl border border-slate-300 h-16"
-                  required
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">الحالة الإدارية</label>
-                <select
-                  value={formStatus}
-                  onChange={(e) => setFormStatus(e.target.value as any)}
-                  className="w-full text-xs p-2 rounded-xl border border-slate-300"
-                >
-                  <option value="نشط">نشط (مفعل للجميع)</option>
-                  <option value="قيد المراجعة">قيد المراجعة</option>
-                  <option value="معلق">معلق</option>
-                  <option value="متوقف">متوقف</option>
-                </select>
-              </div>
-              {supportsImages && (
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">صورة السجل (اختياري)</label>
-                  <div className="flex items-center gap-2">
-                    {(formPreviewUrl || formImage) && (
-                      <img src={formPreviewUrl || formImage} alt="معاينة الصورة" className="w-12 h-12 rounded-xl object-cover border border-slate-300" />
-                    )}
-                    <label className="btn btn-outline text-xs cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" /> اختيار صورة من المعرض
-                      <input hidden type="file" accept="image/*" onChange={handlePickRecordImage} />
-                    </label>
-                  </div>
-                </div>
-              )}
-              <div className="flex gap-2 pt-2">
-                <Button type="submit" kind="gold" className="flex-1 text-xs" disabled={savingRecord}>
-                  <Check className="w-4 h-4" /> {savingRecord ? "جارٍ الحفظ والرفع..." : "حفظ وإضافة السجل"}
-                </Button>
-                <Button type="button" kind="outline" className="text-xs" onClick={() => { clearPendingImage(); setActiveModal(null); }} disabled={savingRecord}>
-                  إلغاء
-                </Button>
-              </div>
-            </form>
-          </Modal>
-        )}
-
-        {/* Modal: Edit Record */}
-        {activeModal === "edit" && selectedItem && (
-          <Modal title={`تعديل السجل (${selectedItem.id})`} close={() => { clearPendingImage(); setActiveModal(null); }}>
-            <form onSubmit={handleSaveEdit} className="space-y-3 text-right" dir="rtl">
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">الاسم أو العنوان *</label>
-                <input
-                  value={formTitle}
-                  onChange={(e) => setFormTitle(e.target.value)}
-                  className="w-full text-xs p-2 rounded-xl border border-slate-300"
-                  required
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">التفاصيل أو الوصف *</label>
-                <textarea
-                  value={formDetail}
-                  onChange={(e) => setFormDetail(e.target.value)}
-                  className="w-full text-xs p-2 rounded-xl border border-slate-300 h-16"
-                  required
-                />
-              </div>
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">الحالة الإدارية</label>
-                <select
-                  value={formStatus}
-                  onChange={(e) => setFormStatus(e.target.value as any)}
-                  className="w-full text-xs p-2 rounded-xl border border-slate-300"
-                >
-                  <option value="نشط">نشط</option>
-                  <option value="قيد المراجعة">قيد المراجعة</option>
-                  <option value="معلق">معلق</option>
-                  <option value="متوقف">متوقف</option>
-                </select>
-              </div>
-              {supportsImages && (
-                <div>
-                  <label className="text-xs font-bold text-slate-700 block mb-1">تغيير صورة السجل (ضغط + حفظ سحابي)</label>
-                  <div className="flex items-center gap-2 flex-wrap">
-                    {(formPreviewUrl || formImage || selectedItem.image) && (
-                      <img
-                        src={formPreviewUrl || formImage || selectedItem.image}
-                        alt="معاينة الصورة"
-                        className="w-14 h-14 rounded-xl object-cover border border-slate-300"
-                      />
-                    )}
-                    <label className="btn btn-outline text-xs cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" /> اختيار من المعرض
-                      <input hidden type="file" accept="image/*" onChange={handlePickRecordImage} />
-                    </label>
-                    {(formPreviewUrl || formImage) && (
-                      <button
-                        type="button"
-                        className="text-[11px] text-rose-700 font-bold px-2 py-1 rounded-lg bg-rose-50"
-                        onClick={() => { clearPendingImage(); setFormImage(""); }}
-                      >
-                        إزالة الصورة
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-              <div className="flex gap-2 pt-2">
-                <Button type="submit" kind="gold" className="flex-1 text-xs" disabled={savingRecord}>
-                  <Check className="w-4 h-4" /> {savingRecord ? "جارٍ الحفظ والرفع..." : "حفظ التعديلات"}
-                </Button>
-                <Button type="button" kind="outline" className="text-xs" onClick={() => { clearPendingImage(); setActiveModal(null); }} disabled={savingRecord}>
-                  إلغاء
-                </Button>
-              </div>
-            </form>
-          </Modal>
-        )}
-
-        {/* Modal: Safe Delete Confirmation */}
-        {activeModal === "delete" && selectedItem && (
-          <Modal title="تأكيد الحذف الآمن" close={() => setActiveModal(null)}>
-            <div className="space-y-3 text-right" dir="rtl">
-              <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-900 text-xs">
-                <AlertTriangle className="w-5 h-5 text-rose-600 mb-1" />
-                <p>هل أنت متأكد من حذف هذا السجل بشكل دائم؟</p>
-                <strong className="block mt-1 font-bold">{selectedItem.title} ({selectedItem.id})</strong>
-                <p className="text-[10px] text-rose-700 mt-1">سيتم توثيق عملية الحذف في سجل التدقيق باسم المدير العام.</p>
-              </div>
-              <div className="flex gap-2 pt-2">
-                <Button type="button" kind="danger" className="flex-1 text-xs" onClick={handleConfirmDelete}>
-                  <Trash2 className="w-4 h-4" /> نعم، احذف السجل
-                </Button>
-                <Button type="button" kind="outline" className="text-xs" onClick={() => setActiveModal(null)}>
-                  إلغاء
-                </Button>
-              </div>
-            </div>
-          </Modal>
-        )}
-
-      </div>
-    </div>
-  );
-}
-
-function AdminPage({ type, setRole }: { type: string; setRole: (r: Role) => void }) {
-  if (type === "dashboard") return <AdminGeneralPortal setRole={setRole} />;
-  if (type === "exchange-rates") {
-    return (
-      <div className="min-h-screen bg-[#121615] flex items-center justify-center p-0 md:p-6 text-slate-800 antialiased font-sans" dir="rtl">
-        <div className="relative w-full max-w-[430px] min-h-screen md:min-h-[915px] md:h-[915px] bg-[#f5f8f5] overflow-y-auto overflow-x-hidden md:rounded-[52px] shadow-2xl flex flex-col justify-between border-4 border-black/40">
-          <header className="sticky top-0 z-40 bg-[#0c3829] text-white p-3.5 shadow-md flex items-center justify-between">
-            <button type="button" className="flex items-center gap-1 text-[#e4c485] font-bold text-xs" onClick={() => route("/admin/dashboard")}>
-              <ChevronLeft className="w-4 h-4 transform rotate-180" />
-              <span>لوحة الإدارة</span>
-            </button>
-            <h1 className="text-sm font-extrabold text-white">إدارة أسعار الصرف (سوق عدن)</h1>
-            <button type="button" className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white" onClick={() => route("/admin/dashboard")}>
-              <X className="w-4 h-4" />
-            </button>
-          </header>
-          <main className="flex-1 p-3 pb-28">
-            <ExchangeRateAdmin />
-          </main>
-          <AdminBottomNav setRole={setRole} />
-        </div>
-      </div>
-    );
-  }
-  if (type === "carousel") {
-    return (
-      <div className="min-h-screen bg-[#121615] flex items-center justify-center p-0 md:p-6 text-slate-800 antialiased font-sans" dir="rtl">
-        <div className="relative w-full max-w-[430px] min-h-screen md:min-h-[915px] md:h-[915px] bg-[#f5f8f5] overflow-y-auto overflow-x-hidden md:rounded-[52px] shadow-2xl flex flex-col justify-between border-4 border-black/40">
-          <header className="sticky top-0 z-40 bg-[#0c3829] text-white p-3.5 shadow-md flex items-center justify-between">
-            <button type="button" className="flex items-center gap-1 text-[#e4c485] font-bold text-xs" onClick={() => route("/admin/dashboard")}>
-              <ChevronLeft className="w-4 h-4 transform rotate-180" />
-              <span>لوحة الإدارة</span>
-            </button>
-            <h1 className="text-sm font-extrabold text-white">إدارة الإعلانات المتحركة</h1>
-            <button type="button" className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white" onClick={() => route("/admin/dashboard")}>
-              <X className="w-4 h-4" />
-            </button>
-          </header>
-          <main className="flex-1 p-3 pb-28">
-            <CarouselAdmin />
-          </main>
-          <AdminBottomNav setRole={setRole} />
-        </div>
-      </div>
-    );
-  }
-  if (type === "activity-images") {
-    return (
-      <div className="min-h-screen bg-[#121615] flex items-center justify-center p-0 md:p-6 text-slate-800 antialiased font-sans" dir="rtl">
-        <div className="relative w-full max-w-[430px] min-h-screen md:min-h-[915px] md:h-[915px] bg-[#f5f8f5] overflow-y-auto overflow-x-hidden md:rounded-[52px] shadow-2xl flex flex-col justify-between border-4 border-black/40">
-          <header className="sticky top-0 z-40 bg-[#0c3829] text-white p-3.5 shadow-md flex items-center justify-between">
-            <button type="button" className="flex items-center gap-1 text-[#e4c485] font-bold text-xs" onClick={() => route("/admin/dashboard")}>
-              <ChevronLeft className="w-4 h-4 transform rotate-180" />
-              <span>لوحة الإدارة</span>
-            </button>
-            <h1 className="text-sm font-extrabold text-white">صور وبنرات الأنشطة</h1>
-            <button type="button" className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white" onClick={() => route("/admin/dashboard")}>
-              <X className="w-4 h-4" />
-            </button>
-          </header>
-          <main className="flex-1 p-3 pb-28">
-            <ActivityImageAdmin />
-          </main>
-          <AdminBottomNav setRole={setRole} />
-        </div>
-      </div>
-    );
-  }
-  return <AdminSectionDetailView key={type} section={type} setRole={setRole} />;
-}
-
-function ExchangeRateAdmin() {
-  const [current, setCurrent] = useState<ExchangeRateData | null>(null);
-  const [source, setSource] = useState(DEFAULT_EXCHANGE_RATES.source || "سوق عدن المالي - جنوب اليمن (معتمد رسمياً)");
-  const [adminName, setAdminName] = useState(DEFAULT_EXCHANGE_RATES.adminName || "المدير العام ماجد التركي");
-  const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(DEFAULT_EXCHANGE_RATES.autoUpdateEnabled ?? false);
-  const [values, setValues] = useState({
-    sarBuy: "",
-    sarSell: "",
-    usdBuy: "",
-    usdSell: "",
-  });
-  const [saving, setSaving] = useState(false);
-  const [history, setHistory] = useState<Array<{ timestamp: string; adminName: string; source: string; summary: string }>>([]);
-
-  useEffect(() => {
-    const applyLoaded = (d: ExchangeRateData) => {
-      setCurrent(d);
-      setSource(d.source);
-      setAdminName(d.adminName || "المدير العام ماجد التركي");
-      setAutoUpdateEnabled(Boolean(d.autoUpdateEnabled));
-      setValues({
-        sarBuy: String(d.rates.SAR.buy),
-        sarSell: String(d.rates.SAR.sell),
-        usdBuy: String(d.rates.USD.buy),
-        usdSell: String(d.rates.USD.sell),
-      });
-      setHistory(d.history || []);
-    };
-
-    const localRates = loadExchangeRates();
-    if (localRates) applyLoaded(localRates);
-
-    getDoc(doc(db, "settings", "exchangeRates"))
-      .then((snap) => {
-        if (snap.exists() && isValidApprovedRateDoc(snap.data())) {
-          const d = snap.data() as ExchangeRateData;
-          applyLoaded(d);
-          safeStorage.setItem(exchangeRateStorageKey, JSON.stringify(d));
-        }
-      })
-      .catch(() => {});
-
-    fetch("/api/exchange-rates")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => {
-        if (json?.success && json?.approved === true && isValidApprovedRateDoc(json?.data)) {
-          const d = json.data as ExchangeRateData;
-          applyLoaded(d);
-          safeStorage.setItem(exchangeRateStorageKey, JSON.stringify(d));
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const publish = async (event: FormEvent) => {
-    event.preventDefault();
-    const numeric = Object.values(values).map(Number);
-    if (!source.trim()) return toastMessage("يجب اختيار أو كتابة اسم المصدر الموثوق");
-    if (!adminName.trim()) return toastMessage("يجب إدخال اسم المسؤول");
-    if (!numeric.every((value) => Number.isFinite(value) && value > 0)) return toastMessage("جميع أسعار الشراء والبيع مطلوبة ويجب أن تكون أكبر من صفر");
-    setSaving(true);
-    try {
-      const payloadData = {
-        rates: {
-          SAR: { buy: numeric[0], sell: numeric[1] },
-          USD: { buy: numeric[2], sell: numeric[3] },
-        },
-        source: source.trim(),
-        adminName: adminName.trim(),
-        autoUpdateEnabled,
-        approved: true,
-        updatedAt: new Date().toISOString(),
-      };
-
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => "") : "";
-      const res = await fetch("/api/exchange-rates", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-requested-with": "XMLHttpRequest",
-          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-        },
-        credentials: "include",
-        body: JSON.stringify(payloadData),
-      });
-      const ct = res.headers.get("content-type");
-      const json = ct && ct.includes("application/json") ? await res.json() : null;
-      if (res.ok && json && json.success && json.data) {
-        const approvedDoc: ExchangeRateData = { ...json.data, approved: true };
-        const authority = await verifyFirebaseAdminAuthority();
-        if (authority.isAdmin) {
-          await setDoc(doc(db, "settings", "exchangeRates"), approvedDoc, { merge: true }).catch((err) => {
-            logFirestoreError(err, OperationType.WRITE, "settings/exchangeRates");
-          });
-        }
-        setCurrent(approvedDoc);
-        safeStorage.setItem(exchangeRateStorageKey, JSON.stringify(approvedDoc));
-        setHistory(approvedDoc.history || []);
-        window.dispatchEvent(new Event("yafa-exchange-rates-updated"));
-        recordAdminAudit("نشر أسعار الصرف", "إدارة أسعار الصرف", `SAR ${numeric[0]}/${numeric[1]} · USD ${numeric[2]}/${numeric[3]}`);
-        toastMessage("تم اعتماد ونشر أسعار الصرف رسمياً لجميع المستخدمين بنجاح");
-      } else {
-        toastMessage(json?.error || "فشل نشر الأسعار في الخادم: غير مصرح");
-      }
-    } catch {
-      toastMessage("حدث خطأ في الاتصال بالخادم");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const approvedSources = [
-    "سوق عدن المالي - جنوب اليمن (معتمد رسمياً)",
-    "موقع بوقش (Boqash)",
-    "موقع يمن إيس (Yeces)",
-    "موقع اليمن الغد (Alyemenalghad)",
-    "مصدر مصرفي محلي خاص",
-  ];
-
-  return <div className="admin-card exchange-admin-shell" style={{ display: "grid", gap: "20px" }}>
-    <form className="exchange-admin-form" onSubmit={publish} style={{ display: "grid", gap: "14px" }}>
-      <div className="alert"><LockKeyhole /> قسم إدارة أسعار الصرف حصرياً للمدير العام (<b>المدير العام ماجد التركي</b>). يتم حفظ السجل والمسؤول والمصدر وتوقيت التعديل في النظام.</div>
-
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
-        <label>اسم المسؤول (المدير العام)<input value={adminName} onChange={(event) => setAdminName(event.target.value)} required /></label>
-        <label>المصدر المعتمد
-          <select value={source} onChange={(e) => setSource(e.target.value)}>
-            {approvedSources.map((s) => <option key={s} value={s}>{s}</option>)}
-          </select>
-        </label>
-      </div>
-
-      <div style={{ background: "#f8fafc", padding: "12px", borderRadius: "8px", border: "1px solid #e2e8f0", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <div>
-          <b>التحديث التلقائي (كل 15 دقيقة)</b>
-          <p style={{ fontSize: "12px", color: "#666", margin: "2px 0 0 0" }}>جلب التحديثات من المصدر المعتمد تلقائياً أو الاعتماد على التحديث اليدوي</p>
-        </div>
-        <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
-          <input type="checkbox" checked={autoUpdateEnabled} onChange={(e) => setAutoUpdateEnabled(e.target.checked)} style={{ width: "18px", height: "18px" }} />
-          <span>{autoUpdateEnabled ? "مفعل (تلقائي)" : "معطل (يدوي معتمد)"}</span>
-        </label>
-      </div>
-
-      <div className="admin-rate-grid">
-        <fieldset><legend>الريال السعودي SAR</legend><label>شراء مقابل YER<input type="number" inputMode="decimal" min="1" step="any" value={values.sarBuy} onChange={(event) => setValues({ ...values, sarBuy: event.target.value })} required /></label><label>بيع مقابل YER<input type="number" inputMode="decimal" min="1" step="any" value={values.sarSell} onChange={(event) => setValues({ ...values, sarSell: event.target.value })} required /></label></fieldset>
-        <fieldset><legend>الدولار الأمريكي USD</legend><label>شراء مقابل YER<input type="number" inputMode="decimal" min="1" step="any" value={values.usdBuy} onChange={(event) => setValues({ ...values, usdBuy: event.target.value })} required /></label><label>بيع مقابل YER<input type="number" inputMode="decimal" min="1" step="any" value={values.usdSell} onChange={(event) => setValues({ ...values, usdSell: event.target.value })} required /></label></fieldset>
-      </div>
-
-      {current && <div className="alert success"><Check /> آخر اعتماد: {new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium", timeStyle: "medium" }).format(new Date(current.updatedAt))} — بواسطة: {current.adminName || "المدير العام ماجد التركي"}</div>}
-      <Button type="submit" disabled={saving}>{saving ? <><span className="spinner" /> جارٍ النشر...</> : <><Check /> حفظ ونشر الأسعار رسمياً لجميع المستخدمين</>}</Button>
-    </form>
-
-    <section className="panel" style={{ marginTop: "10px" }}>
-      <div className="panel-heading"><div><ClipboardList /><h2>سجل تغيرات أسعار الصرف (Audit Log)</h2></div></div>
-      <div className="data-table" style={{ marginTop: "10px" }}>
-        <div className="table-head" style={{ display: "grid", gridTemplateColumns: "1fr 1.5fr 2fr", background: "#f1f5f9", padding: "8px 12px", borderRadius: "6px", fontWeight: 700 }}>
-          <span>التاريخ والوقت</span><span>المسؤول</span><span>ملخص التعديل والمصدر</span>
-        </div>
-        {history.length ? history.map((item: any, idx: number) => (
-          <div className="table-row" key={`${item.timestamp}-${idx}`} style={{ display: "grid", gridTemplateColumns: "1fr 1.5fr 2fr", padding: "10px 12px", borderBottom: "1px solid #eee", fontSize: "13px" }}>
-            <span>{new Intl.DateTimeFormat("ar-YE", { dateStyle: "short", timeStyle: "medium" }).format(new Date(item.timestamp))}</span>
-            <b>{item.adminName}</b>
-            <span>{item.summary} ({item.source})</span>
-          </div>
-        )) : <div style={{ padding: "16px", textAlign: "center", color: "#666" }}>لا توجد سجلات تعديل سابقة مسجلة.</div>}
-      </div>
-    </section>
-  </div>;
-}
-
-function ReferralAdmin() {
-  const [items, setItems] = useState<AdminRecordItem[]>(() => loadAdminSectionData("referrals"));
-
-  useEffect(() => {
-    let active = true;
-    const loadRefs = async () => {
-      const check = await verifyFirebaseAdminAuthority();
-      if (!active || !check.isAdmin) return;
-      getDocs(collection(db, "referrals"))
-        .then((snap) => {
-          if (!active || snap.empty) return;
-          const cloud: AdminRecordItem[] = snap.docs.map((d) => {
-            const data = d.data() as any;
-            return {
-              id: d.id,
-              title: data.establishmentName ? `مكافأة إحالة ${data.establishmentName}` : d.id,
-              detail: `كود: ${data.referralCode || "—"} · ${data.rewardYer || 1000} ر.ي`,
-              status: data.status || "قيد المراجعة",
-              date: data.createdAt ? new Intl.DateTimeFormat("ar-YE", { dateStyle: "medium" }).format(new Date(data.createdAt)) : "اليوم",
-            };
-          });
-          setItems((prev) => {
-            const map = new Map(prev.map((p) => [p.id, p]));
-            cloud.forEach((c) => map.set(c.id, c));
-            const merged = Array.from(map.values());
-            saveAdminSectionData("referrals", merged);
-            return merged;
-          });
-        })
-        .catch(() => {});
-    };
-    void loadRefs();
-    return () => { active = false; };
-  }, []);
-
-  const updateRef = async (id: string, approve: boolean) => {
-    const nextStatus: AdminRecordItem["status"] = approve ? "معتمدة" : "مرفوضة";
-    const next = items.map((it) => it.id === id ? { ...it, status: nextStatus } : it);
-    setItems(next);
-    saveAdminSectionData("referrals", next);
-    if (auth.currentUser) {
-      await setDoc(doc(db, "referrals", id), { status: nextStatus, updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
-    }
-    recordAdminAudit(approve ? "صرف مكافأة إحالة" : "رفض إحالة", "برنامج شارك واربح", `${id} -> ${nextStatus}`);
-    toastMessage(approve ? "تم اعتماد وصرف مكافأة 1,000 ر.ي" : "تم رفض طلب الإحالة");
-  };
-
-  const approvedCount = items.filter((i) => i.status === "معتمدة" || i.status === "نشط").length;
-  const pendingCount = items.filter((i) => i.status === "قيد المراجعة").length;
-
-  return <div className="referral-admin"><div className="admin-stats"><Stat label="الإحالات المسجلة" value={String(items.length)} /><Stat label="قيد المراجعة" value={String(pendingCount)} /><Stat label="المؤهلة والمعتمدة" value={String(approvedCount)} /><Stat label="المدفوعات المعتمدة" value={`${(approvedCount * 1000).toLocaleString()} ر.ي`} /></div><section className="admin-card"><h2>قاعدة الاستحقاق المعتمدة</h2><div className="referral-rule"><Gift /><div><b>1,000 ريال يمني فقط</b><p>بعد تسجيل منشأة من رابط الإحالة، واعتمادها من الإدارة، ثم نشر أول منتج صالح. تُحتسب مرة واحدة لكل منشأة.</p></div></div></section><section className="admin-card"><div className="panel-heading"><div><ClipboardList /><h2>طلبات الإحالات والمدفوعات</h2></div><span>{items.length} سجل</span></div>{items.length ? <div style={{ display: "grid", gap: "10px", marginTop: "10px" }}>{items.map((it) => <article key={it.id} style={{ padding: "12px", borderRadius: "12px", border: "1px solid #e5ece8", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}><div><b>{it.title}</b><div style={{ fontSize: "12px", color: "#555" }}>{it.detail} · {it.date}</div></div><div style={{ display: "flex", gap: "6px", alignItems: "center" }}><span className="status">{it.status}</span>{it.status === "قيد المراجعة" && <><Button kind="gold" onClick={() => updateRef(it.id, true)}>اعتماد 1,000 ر.ي</Button><Button kind="outline" onClick={() => updateRef(it.id, false)}>رفض</Button></>}</div></article>)}</div> : <div className="empty compact-empty"><AlertTriangle /><h3>لا توجد طلبات إحالات بعد</h3></div>}</section></div>;
-}
-
-function ActivityImageAdmin() {
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [bannerDrafts, setBannerDrafts] = useState<Record<string, string>>({});
-  const [remittanceImageUrl, setRemittanceImageUrl] = useState<string>("/assets/activity-banners/exchange.jpg");
-  const [uploadingRemittance, setUploadingRemittance] = useState(false);
-  const [uploadingActivity, setUploadingActivity] = useState<string>("");
-  const [saving, setSaving] = useState(false);
-
-  useEffect(() => {
-    setDrafts(loadActivityImages());
-    setBannerDrafts(loadActivityBanners());
-    async function loadImagesFromFirestore() {
-      try {
-        const docSnap = await getDoc(doc(db, "settings", "remittanceHero"));
-        if (docSnap.exists() && docSnap.data()?.imageUrl) {
-          setRemittanceImageUrl(docSnap.data().imageUrl);
-        }
-        const actSnap = await getDoc(doc(db, "settings", "activityImages"));
-        if (actSnap.exists()) {
-          const data = actSnap.data() as any;
-          if (data.cards) setDrafts((prev) => ({ ...prev, ...data.cards }));
-          if (data.banners) setBannerDrafts((prev) => ({ ...prev, ...data.banners }));
-        }
-      } catch (err) {
-        console.error("Failed to load activity images:", err);
-      }
-    }
-    loadImagesFromFirestore();
-  }, []);
-
-  const handleRemittanceImagePick = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file || uploadingRemittance) return;
-    if (!file.type.startsWith("image/")) return toastMessage("اختر ملف صورة صالحًا");
-    if (file.size > 15_000_000) return toastMessage("حجم الصورة يتجاوز 15MB");
-
-    const authority = await verifyFirebaseAdminAuthority();
-    if (!authority.isAdmin || !authority.uid) {
-      return toastMessage(authority.reason || "يرجى تسجيل الدخول بحساب المدير العام لتغيير الصورة");
-    }
-
-    setUploadingRemittance(true);
-    try {
-      const compressed = await compressImageFileToBlob(file);
-      const storageRef = ref(storage, `remittance/hero_${Date.now()}.webp`);
-      const snapshot = await uploadBytes(storageRef, compressed.blob, {
-        contentType: compressed.blob.type || "image/webp",
-        customMetadata: { ownerId: authority.uid },
-      });
-      const downloadUrl = await getDownloadURL(snapshot.ref);
-
-      await setDoc(doc(db, "settings", "remittanceHero"), {
-        imageUrl: downloadUrl,
-        updatedAt: new Date().toISOString(),
-        adminEmail: authority.email || "majdaltrki8@gmail.com",
-      }, { merge: true });
-
-      setRemittanceImageUrl(downloadUrl);
-      toastMessage("تم ضغط ورفع الصورة الرئيسية لقسم الاستعلام عن الحوالات وحفظها في Firebase بنجاح");
-    } catch (err: any) {
-      logFirestoreError(err, OperationType.WRITE, "settings/remittanceHero");
-      toastMessage(`فشل رفع أو حفظ الصورة: ${err.message || "تحقق من صلاحيات المدير"}`);
-    } finally {
-      setUploadingRemittance(false);
-    }
-  };
-
-  const pick = async (id: string, target: "card" | "banner", event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file || uploadingActivity) return;
-    if (!file.type.startsWith("image/")) return toastMessage("اختر ملف صورة صالحًا");
-    if (file.size > 8_000_000) return toastMessage("الحد الأقصى 8MB للصورة");
-    setUploadingActivity(`${target}-${id}`);
-    try {
-      const res = await uploadImageWithFallback(file, `brand/activities/${target}_${id}_${Date.now()}_${file.name}`);
-      if (target === "card") setDrafts((current) => ({ ...current, [id]: res.url }));
-      else setBannerDrafts((current) => ({ ...current, [id]: res.url }));
-      toastMessage(res.cloud ? "تم ضغط ورفع الصورة على Firebase Storage. اضغط حفظ لنشرها." : "تم تجهيز الصورة. اضغط حفظ لنشرها.");
-    } catch (err: any) {
-      toastMessage(err?.message || "تعذر تجهيز الصورة");
-    } finally {
-      setUploadingActivity("");
-    }
-  };
-
-  const save = async () => {
-    if (saving) return;
-    setSaving(true);
-    try {
-      const authority = await verifyFirebaseAdminAuthority();
-      if (!authority.isAdmin) {
-        toastMessage(authority.reason || "يرجى تسجيل الدخول بحساب المدير العام لحفظ التعديلات في Firebase");
-        return;
-      }
-      await setDoc(doc(db, "settings", "activityImages"), {
-        cards: drafts,
-        banners: bannerDrafts,
-        updatedAt: new Date().toISOString(),
-      }, { merge: true });
-      safeStorage.setItem(activityImageStorageKey, JSON.stringify(drafts));
-      safeStorage.setItem(activityBannerStorageKey, JSON.stringify(bannerDrafts));
-      window.dispatchEvent(new Event("yafa-activity-images"));
-      window.dispatchEvent(new Event("yafa-activity-banners"));
-      recordAdminAudit("تحديث صور الأنشطة", "إدارة الصور", "نشر صور بطاقات وبنرات الأنشطة للزوار");
-      toastMessage("تم نشر صور البطاقات والبنرات لجميع الزوار بنجاح");
-    } catch (err: any) {
-      logFirestoreError(err, OperationType.WRITE, "settings/activityImages");
-      toastMessage(`فشل الحفظ: ${err?.message || "تعذر الحفظ في Firestore"}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return <div className="activity-admin">
-    <div className="alert success"><ShieldCheck /> لوحة إدارة صور الأنشطة وقسم الحوالات متصلة بـ Firebase Storage & Firestore.</div>
-
-    <article style={{ background: "white", border: "2px solid var(--gold)", borderRadius: "18px", padding: "18px", marginBottom: "20px", boxShadow: "0 8px 24px rgba(6,75,61,0.08)" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "12px", flexWrap: "wrap", gap: "10px" }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: "17px", color: "var(--forest)", fontWeight: 800 }}>قسم الاستعلام عن الحوالات (الصورة الرئيسية)</h2>
-          <p style={{ margin: "4px 0 0", color: "#666", fontSize: "11px" }}>ارفع صورة جديدة بجودة عالية (تظهر بزوايا دائرية وبعرض القسم بالكامل دون قص مشوه)</p>
-        </div>
-        <label className="btn btn-gold" style={{ cursor: uploadingRemittance ? "wait" : "pointer" }}>
-          <Upload /> {uploadingRemittance ? "جارٍ الرفع..." : "تغيير الصورة"}
-          <input hidden type="file" accept="image/*" onChange={handleRemittanceImagePick} disabled={uploadingRemittance} />
-        </label>
-      </div>
-      <div style={{ width: "100%", height: "180px", borderRadius: "14px", overflow: "hidden", position: "relative", border: "1px solid #ddd", background: "#f2f5f3" }}>
-        <img src={remittanceImageUrl} alt="معاينة قسم الاستعلام عن الحوالات" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-      </div>
-    </article>
-
-    <div className="carousel-admin-toolbar"><div><b>صور بطاقات وبنرات الأنشطة</b><p>صورة البطاقة وصورة البنر مستقلتان، وتُنشر للزوار فور الضغط على حفظ.</p></div><Button onClick={save} disabled={saving}>{saving ? <><span className="spinner" /> جارٍ الحفظ...</> : <><Check /> حفظ ونشر الصور</>}</Button></div>
-    <div className="activity-admin-grid">{homeActivities.map((activity) => <article key={activity.id}><div className="activity-admin-previews"><figure><img src={drafts[activity.id] || activity.image} alt={`معاينة بطاقة ${activity.name}`} /><figcaption>صورة البطاقة</figcaption><label className="btn btn-outline"><Upload /> {uploadingActivity === `card-${activity.id}` ? "جارٍ الرفع..." : "تغيير"}<input hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => pick(activity.id, "card", event)} /></label></figure><figure className="banner-preview"><img src={bannerDrafts[activity.id] || activity.banner} alt={`معاينة بنر ${activity.name}`} /><figcaption>بنر 16:9</figcaption><label className="btn btn-outline"><Upload /> {uploadingActivity === `banner-${activity.id}` ? "جارٍ الرفع..." : "تغيير البنر"}<input hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => pick(activity.id, "banner", event)} /></label></figure></div><div><b>{activity.name}</b><code>{activity.path}</code></div></article>)}</div>
-  </div>;
-}
-
-function CarouselAdmin() {
-  const [drafts, setDrafts] = useState<CarouselAd[]>(() => [...defaultCarouselAds].sort((a, b) => a.order - b.order));
-  const [publishing, setPublishing] = useState(false);
-  const [uploadingId, setUploadingId] = useState<number | null>(null);
-  useEffect(() => {
-    setDrafts(loadPublishedAds().sort((a, b) => a.order - b.order));
-  }, []);
-  const update = (id: number, patch: Partial<CarouselAd>) => setDrafts((items) => items.map((item) => item.id === id ? { ...item, ...patch } : item));
-  const move = (index: number, direction: -1 | 1) => {
-    const destination = index + direction;
-    if (destination < 0 || destination >= drafts.length) return;
-    const next = [...drafts];
-    [next[index], next[destination]] = [next[destination], next[index]];
-    setDrafts(next.map((item, itemIndex) => ({ ...item, order: itemIndex + 1 })));
-  };
-  const addAd = () => {
-    const newId = Date.now();
-    const newAd: CarouselAd = {
-      id: newId,
-      title: `إعلان جديد ${drafts.length + 1}`,
-      description: "عروض ومنتجات حصرية في يافع ون",
-      image: hero,
-      route: "/visitor/stores",
-      active: true,
-      order: drafts.length + 1,
-      startsAt: "",
-      endsAt: "",
-    };
-    setDrafts([...drafts, newAd]);
-    toastMessage("تمت إضافة موضع إعلان جديد، يمكنك الآن تعديل بياناته ونشره");
-  };
-  const removeAd = (id: number) => {
-    if (drafts.length <= 1) return toastMessage("يجب الإبقاء على إعلان واحد على الأقل");
-    setDrafts(drafts.filter((item) => item.id !== id).map((item, idx) => ({ ...item, order: idx + 1 })));
-    toastMessage("تم حذف موضع الإعلان من المسودة");
-  };
-  const upload = async (id: number, event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith("image/")) return toastMessage("فشل الرفع: اختر ملف صورة صالحاً");
-    if (file.size > 8_000_000) return toastMessage("فشل الرفع: الحد الأقصى للصورة 8MB");
-    setUploadingId(id);
-    try {
-      const res = await uploadImageWithFallback(file, `brand/carousel/ad_${id}_${Date.now()}_${file.name}`);
-      update(id, { image: res.url });
-      toastMessage("تم تحديث صورة الإعلان. اضغط «حفظ ونشر التغييرات» لاعتماده للزوار");
-    } catch (err: any) {
-      toastMessage(err?.message || "تعذرت قراءة أو رفع الصورة");
-    } finally {
-      setUploadingId(null);
-    }
-  };
-  const publish = async () => {
-    if (publishing) return;
-    if (drafts.some((ad) => !safeAdRoutes.some(([, path]) => path === ad.route))) return toastMessage("فشل النشر: يوجد رابط غير آمن للزائر");
-    if (drafts.some((ad) => ad.startsAt && ad.endsAt && ad.startsAt > ad.endsAt)) return toastMessage("فشل النشر: تاريخ النهاية يسبق تاريخ البداية");
-    setPublishing(true);
-    try {
-      const authority = await verifyFirebaseAdminAuthority();
-      if (!authority.isAdmin) {
-        toastMessage(authority.reason || "يرجى تسجيل الدخول بحساب المدير العام لحفظ الإعلانات في Firebase");
-        return;
-      }
-      await setDoc(doc(db, "settings", "carousel"), {
-        items: drafts,
-        updatedAt: new Date().toISOString(),
-      }, { merge: true });
-      safeStorage.setItem(carouselStorageKey, JSON.stringify(drafts));
-      window.dispatchEvent(new Event("yafa-carousel-published"));
-      recordAdminAudit("نشر الإعلانات المتحركة", "الإعلانات المتحركة", `نشر ${drafts.length} إعلانات على الصفحة الرئيسية`);
-      toastMessage("تم نشر الإعلانات وإظهارها للزوار بنجاح");
-    } catch (err: any) {
-      logFirestoreError(err, OperationType.WRITE, "settings/carousel");
-      toastMessage(`فشل النشر: ${err?.message || "تعذر الحفظ في Firestore"}`);
-    } finally {
-      setPublishing(false);
-    }
-  };
-  return <div className="carousel-admin">
-    <div className="alert success"><ShieldCheck /> النشر يحفظ السلايدر في Firebase Firestore والتخزين المحلي ليظهر فوراً لجميع الزوار.</div>
-    <div className="carousel-admin-toolbar">
-      <div><b>{drafts.length} مواضع إعلانية</b><p>لن تُطبق المسودات على واجهة الزائر حتى الضغط على نشر.</p></div>
-      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-        <Button kind="gold" onClick={addAd}><Plus /> إضافة موضع إعلان</Button>
-        <Button onClick={publish} disabled={publishing}>{publishing ? <><span className="spinner" /> جارٍ النشر...</> : <><Check /> حفظ ونشر التغييرات</>}</Button>
-      </div>
-    </div>
-    {drafts.map((ad, index) => <article className="carousel-editor" key={ad.id}>
-      <div className="carousel-editor-preview"><img src={ad.image} alt={`معاينة ${ad.title}`} /><label className="btn btn-outline"><Upload /> {uploadingId === ad.id ? "جارٍ الرفع..." : "تغيير الصورة"}<input hidden type="file" accept="image/*" onChange={(event) => upload(ad.id, event)} disabled={uploadingId === ad.id} /></label></div>
-      <div className="carousel-editor-fields">
-        <div className="editor-title"><b>الإعلان {index + 1}</b><label className="toggle"><input type="checkbox" checked={ad.active} onChange={(event) => update(ad.id, { active: event.target.checked })} /><span />{ad.active ? "مفعّل" : "متوقف"}</label></div>
-        <label>العنوان<input value={ad.title} onChange={(event) => update(ad.id, { title: event.target.value })} /></label>
-        <label>الوصف<input value={ad.description} onChange={(event) => update(ad.id, { description: event.target.value })} /></label>
-        <label>القسم المرتبط<select value={ad.route} onChange={(event) => update(ad.id, { route: event.target.value })}>{safeAdRoutes.map(([name, path]) => <option key={path} value={path}>{name} — {path}</option>)}</select></label>
-        <div className="form-grid"><label>تاريخ البداية<input type="date" value={ad.startsAt} onChange={(event) => update(ad.id, { startsAt: event.target.value })} /></label><label>تاريخ النهاية<input type="date" value={ad.endsAt} onChange={(event) => update(ad.id, { endsAt: event.target.value })} /></label></div>
-        <div className="reorder-actions" style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          <Button kind="outline" onClick={() => move(index, -1)} disabled={index === 0}>تحريك للأعلى</Button>
-          <Button kind="outline" onClick={() => move(index, 1)} disabled={index === drafts.length - 1}>تحريك للأسفل</Button>
-          <Button kind="outline" onClick={() => removeAd(ad.id)} disabled={drafts.length <= 1}><Trash2 /> حذف</Button>
-        </div>
-      </div>
-    </article>)}
-  </div>;
-}
-
-function AdminHeader({ title, subtitle }: { title: string; subtitle: string }) { return <div className="admin-header"><span className="eyebrow">لوحة الإدارة العامة · يافع ون</span><h1>{title}</h1><p>{subtitle}</p></div>; }
-function AdminTable({ rows, onAction }: { rows: string[][]; onAction: () => void }) { return <div className="data-table"><div className="table-head"><b>#</b><b>الاسم / الرقم</b><b>التفاصيل</b><b>النوع</b><b>الحالة</b><b>الإجراء</b></div>{rows.map((row, i) => <div className="table-row" key={i}><span>{String(i + 1).padStart(2, "0")}</span>{row.map((cell, x) => <span key={x} className={x === row.length - 1 ? "status" : ""}>{cell}</span>)}<span className="row-actions"><button onClick={() => toastMessage("تم فتح التفاصيل")}><Eye /></button><button onClick={onAction}><Pencil /></button><button onClick={() => toastMessage("فشل الإجراء: يتطلب تأكيداً وصلاحية خلفية")}><Trash2 /></button></span></div>)}</div>; }
-function Charts() {
-  const [orders, setOrders] = useState<any[]>([]);
-
-  useEffect(() => {
-    let localOrders: any[] = [];
-    try {
-      localOrders = JSON.parse(safeStorage.getItem("yafa-orders") || "[]");
-    } catch {
-      localOrders = [];
-    }
-    const adminOrders = loadAdminSectionData("orders");
-    if (localOrders.length) setOrders(localOrders);
-    else if (adminOrders.length) setOrders(adminOrders);
-
-    if (auth.currentUser) {
-      getDocs(collection(db, "orders"))
-        .then((snap) => {
-          if (!snap.empty) {
-            setOrders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
-          }
-        })
-        .catch(() => {});
-    }
-  }, []);
-
-  const totalOrders = orders.length;
-  const cashCount = orders.filter((o) => String(o.paymentMethod || o.detail || "").includes("نقد")).length;
-  const electronicCount = Math.max(0, totalOrders - cashCount);
-  const cashPct = totalOrders > 0 ? Math.round((cashCount / totalOrders) * 100) : 0;
-  const elecPct = totalOrders > 0 ? 100 - cashPct : 0;
-
-  const bars = useMemo(() => {
-    if (!totalOrders) return [0, 0, 0, 0, 0, 0];
-    const completed = orders.filter((o) => o.status === "مكتمل" || o.status === "completed" || o.status === "نشط").length;
-    const pending = orders.filter((o) => o.status === "قيد الانتظار" || o.status === "pending" || o.status === "قيد المراجعة").length;
-    const preparing = orders.filter((o) => o.status === "قيد التجهيز").length;
-    const delivering = orders.filter((o) => o.status === "جاري التوصيل").length;
-    const cancelled = orders.filter((o) => o.status === "ملغي" || o.status === "cancelled" || o.status === "متوقف").length;
-    const counts = [totalOrders, pending, preparing, delivering, completed, cancelled];
-    const max = Math.max(1, ...counts);
-    return counts.map((c) => Math.max(8, Math.round((c / max) * 100)));
-  }, [orders, totalOrders]);
-
-  return (
-    <section className="chart-grid">
-      <div className="admin-card">
-        <h2>إحصائيات الطلبات الفعلية</h2>
-        {totalOrders > 0 ? (
-          <div className="fake-chart">
-            {bars.map((h, i) => (
-              <i key={i} style={{ height: `${h}%` }} />
-            ))}
-          </div>
-        ) : (
-          <p className="text-xs text-slate-500 py-6 text-center">لا توجد طلبات مسجلة لعرض الرسم البياني بعد.</p>
-        )}
-      </div>
-      <div className="admin-card">
-        <h2>توزيع طرق الدفع</h2>
-        <div className="donut">
-          <span>
-            {totalOrders.toLocaleString()}
-            <small>طلب</small>
-          </span>
-        </div>
-        <div className="legend">
-          <span>نقدي {cashPct}%</span>
-          <span>إلكتروني {elecPct}%</span>
-        </div>
-      </div>
-    </section>
-  );
-}
-function downloadReport(type: "pdf" | "excel", rows?: string[][], filenameBase = "yafa-one-report") {
-  if (type === "pdf") {
-    if (typeof window !== "undefined") {
-      toastMessage("جارٍ فتح نافذة الطباعة وحفظ PDF...");
-      window.print();
-    }
-    return;
-  }
-  const safeRows = rows && rows.length ? rows : [["#", "البند", "القيمة"], ["1", "إجمالي المنتجات", String(loadOwnerProducts().length)]];
-  const csv = safeRows.map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(",")).join("\n");
-  const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${filenameBase}-${Date.now()}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
-  toastMessage("تم تصدير التقرير بصيغة Excel/CSV بنجاح");
-}
-
-const crosswalk = [
-  ["01", "1", "مدخل الأدوار", "/entry", "مكتمل"], ["01", "2", "تسجيل الدخول العام", "/auth/owner-login", "جوال وكلمة مرور + واتساب OTP"], ["01", "3", "دخول صاحب المنشأة", "/auth/owner-login", "مكتمل"], ["01", "4", "إنشاء حساب مالك", "/owner/signup", "مكتمل"], ["01", "5", "بيانات المنشأة", "/owner/establishment", "مكتمل"], ["01", "6", "تم إرسال الطلب", "/owner/submitted", "مكتمل"],
-  ["02", "1", "لوحة المالك", "/owner/dashboard", "مكيّف لبيانات متجره"], ["02", "2", "منتجات المنشأة", "/owner/products", "مكتمل"], ["02", "3", "إضافة صنف", "/owner/product/new", "مكتمل"], ["02", "4", "بيانات المنشأة", "/owner/setup", "مكتمل"], ["02", "5", "ترتيب المتجر", "/owner/sections", "مكتمل"], ["02", "6", "مشاركة المتجر", "/owner/share", "مكتمل"],
-  ["03", "1", "لوحة الإدارة", "/admin/dashboard", "مكتمل"], ["03", "2", "المستخدمون", "/admin/users", "مكتمل"], ["03", "3", "المتاجر والأقسام", "/admin/stores", "مكتمل"], ["03", "4", "الطلبات - جوال", "/admin/orders", "مكتمل"], ["03", "5", "إحصائيات الإدارة", "/admin/reports", "مكتمل"], ["03", "6", "المستخدمون - واسع", "/admin/users", "متجاوب"], ["03", "7", "المنشآت - واسع", "/admin/establishments", "متجاوب"], ["03", "8", "الأدوار والإعدادات", "/admin/roles", "مكتمل"], ["03", "9", "مكتبة صور التطبيق", "/admin/media", "مكتمل"], ["03", "10", "الطلبات - واسع", "/admin/orders", "متجاوب"], ["03", "11", "الصرف والتسويات", "/admin/settlements", "مكتمل"], ["03", "12", "التقارير والتصدير", "/admin/reports", "مكتمل"], ["03", "13", "الإعلانات", "/admin/ads", "مكتمل"],
-  ["04", "1", "الرئيسية", "/visitor/home", "مكتمل"], ["04", "2", "دليل المتاجر", "/visitor/stores", "مكتمل"], ["04", "3", "الغذاء والبقالة", "/visitor/groceries", "مكتمل"], ["04", "4", "المطاعم", "/visitor/restaurants", "مكتمل"], ["04", "5", "الإلكترونيات", "/visitor/electronics", "مكتمل"], ["04", "6", "الموضة", "/visitor/fashion", "مكتمل"], ["04", "7", "الأثاث", "/visitor/furniture", "مكتمل"], ["04", "8", "مواد البناء", "/visitor/building", "مكتمل"], ["04", "9", "الألمنيوم والزجاج", "/visitor/aluminum", "مكتمل"], ["04", "10", "الخدمات", "/visitor/services", "مكتمل"], ["04", "11", "السيارات والعقارات", "/visitor/vehicles", "مكتمل"], ["04", "12", "معارض السيارات", "/visitor/dealers", "مكتمل"], ["04", "13", "العقارات والأراضي", "/visitor/property", "مكتمل"], ["04", "14", "شارك واربح", "/visitor/share", "مكيّف لقاعدة 1,000 ر.ي"], ["04", "15", "الوقود والخريطة", "/visitor/fuel", "مكتمل"],
-] as const;
-
-function Audit() {
-  return <main className="audit-page"><TopBar back="/" /><AdminHeader title="خريطة الشاشات والمسارات" subtitle="تدقيق جميع صفحات ملفات PDF الأربعة بالترتيب — 40 من 40" /><div className="alert success"><Check /> لم يتم تخطي أي صفحة مرجعية. أضيفت أيضاً مسارات السلة والطلبات والمفضلة والإشعارات لتغطية المتطلبات الوظيفية.</div><div className="audit-grid">{crosswalk.map(([pdf, page, name, path, status]) => <button key={`${pdf}-${page}`} onClick={() => route(path)}><b>PDF {pdf} · صفحة {page}</b><strong>{name}</strong><code>{path}</code><span>{status}</span></button>)}</div><section className="panel qa"><h2>قائمة QA اليدوية</h2>{["393×852: لا يوجد تمرير أفقي وأهداف اللمس 44px على الأقل", "كل أزرار التنقل والفلاتر والحوارات والإضافة والتعديل والحذف لها سلوك ظاهر", "الزائر لا يصل إلى /admin أو /owner؛ المالك لا يرى بيانات منصة أو منشآت أخرى", "رجوع معاينة المالك إلى /owner/dashboard والخروج إلى /auth/owner-login", "الدخول برقم الجوال وكلمة المرور مع التحقق بواتساب OTP عند التسجيل واستعادة كلمة المرور", "رفع صورة المنتج يعرض معاينة؛ ترتيب الأقسام يدعم السحب والإفلات", "حالات التحميل والفارغ والنجاح والفشل وغير المصرح تظهر في النموذج", "العمولة 0% (مجاناً)؛ تتبع نقدي/إلكتروني؛ YER/SAR/USD في التقارير", "مكافأة الإحالة 1,000 YER بعد الاعتماد ونشر أول منتج صالح فقط", "أفعال الإدارة موسومة بوضوح بأنها تحتاج صلاحيات خلفية في الإنتاج"].map(x => <label key={x}><input type="checkbox" />{x}</label>)}</section></main>;
-}
 
 function PortalGate({ portal, path }: { portal: "owner" | "admin"; path: string }) {
   const isOwner = portal === "owner";
+  const isPublicLockedAdmin = !isOwner && IS_PUBLIC_APP_ONLY;
+  const currentEmail = (auth.currentUser?.email || "").toLowerCase();
+  const isUnverifiedOwnerUser = Boolean(
+    isOwner &&
+    auth.currentUser &&
+    !auth.currentUser.emailVerified &&
+    currentEmail &&
+    !currentEmail.endsWith("@phone.yafaone.app") &&
+    safeStorage.getItem("yafa-role") !== "admin",
+  );
   const loginPath = isOwner ? `/auth/owner-login?return=${encodeURIComponent(path)}` : `/auth/admin-login?return=${encodeURIComponent(path)}`;
   return <main className="state-page" style={{ padding: "40px 20px", maxWidth: "480px", margin: "0 auto", textAlign: "center" }}>
     <div style={{ background: "rgba(199, 148, 44, 0.12)", color: "#c7942c", width: "64px", height: "64px", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px auto" }}>
       <ShieldCheck style={{ width: "32px", height: "32px" }} />
     </div>
     <h1 style={{ fontSize: "1.4rem", fontWeight: 700, marginBottom: "8px" }}>
-      {isOwner ? "بوابة صاحب المنشأة محمية" : "بوابة الإدارة العامة محمية"}
+      {isPublicLockedAdmin
+        ? "بوابة الإدارة غير متاحة في نسخة التطبيق"
+        : isUnverifiedOwnerUser
+          ? "يجب تأكيد البريد الإلكتروني أولاً"
+          : isOwner
+            ? "بوابة صاحب المنشأة محمية"
+            : "بوابة الإدارة العامة محمية"}
     </h1>
     <p style={{ color: "#666", lineHeight: 1.6, marginBottom: "24px" }}>
-      {isOwner
-        ? "للوصول إلى لوحة تحكم المنشأة وإدارة المنتجات والطلبات، يرجى تسجيل الدخول بحساب مالك معتمد."
-        : "منطقة مخصصة للإدارة العامة للمنصة فقط. تتطلب صلاحيات وصول إدارية مؤكدة."}
+      {isPublicLockedAdmin
+        ? "لوحة الإدارة العامة مفصولة تماماً عن التطبيق العام ونسخة الأندرويد ومتاحة حصرياً عبر بوابة الويب الإدارية المحمية."
+        : isUnverifiedOwnerUser
+          ? `تم تسجيل حسابك (${currentEmail}) ولكن لم يتم تأكيد البريد الإلكتروني بعد. يرجى فتح رابط التحقق المرسل لبريدك قبل استخدام صلاحيات صاحب المنشأة.`
+          : isOwner
+            ? "للوصول إلى لوحة تحكم المنشأة وإدارة المنتجات والطلبات، يرجى تسجيل الدخول ببريد إلكتروني مؤكد."
+            : "منطقة مخصصة للإدارة العامة للمنصة فقط. تتطلب صلاحيات وصول إدارية مؤكدة."}
     </p>
     <div style={{ display: "flex", flexDirection: "column", gap: "10px", width: "100%" }}>
-      <Button kind="gold" onClick={() => route(loginPath)}>
-        <LockKeyhole /> {isOwner ? "تسجيل دخول صاحب منشأة" : "تسجيل دخول الإدارة"}
-      </Button>
-      {isOwner && <Button kind="outline" onClick={() => route("/owner/signup")}>
+      {!isPublicLockedAdmin && (
+        <Button kind="gold" onClick={() => route(loginPath)}>
+          <LockKeyhole /> {isUnverifiedOwnerUser ? "متابعة تأكيد البريد الإلكتروني" : isOwner ? "تسجيل دخول صاحب منشأة" : "تسجيل دخول الإدارة"}
+        </Button>
+      )}
+      {isOwner && !isUnverifiedOwnerUser && <Button kind="outline" onClick={() => route("/owner/signup")}>
         <Store /> تسجيل حساب منشأة جديدة
       </Button>}
       <Button kind="ghost" onClick={() => route("/")}>
@@ -8759,233 +6187,6 @@ function PortalGate({ portal, path }: { portal: "owner" | "admin"; path: string 
 function Unauthorized() { return <main className="state-page"><LockKeyhole /><h1>غير مصرح</h1><p>هذا المسار محمي بدور مختلف. التوجيه في المعاينة محلي فقط.</p><Button onClick={() => route("/")}>العودة إلى الدخول</Button></main>; }
 function Empty({ title, action }: { title: string; action: () => void }) { return <div className="empty"><Box /><h3>{title}</h3><p>هذه حالة فارغة تجريبية.</p><Button kind="outline" onClick={action}>استعادة البيانات</Button></div>; }
 function Loading() { return <div className="empty"><span className="spinner dark" /><h3>جارٍ التحميل...</h3></div>; }
-function Modal({ title, children, close }: { title: string; children: React.ReactNode; close: () => void }) { return <div className="modal-backdrop" onClick={close}><div className="modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={close}><X /></button><h2>{title}</h2>{children}</div></div>; }
-
-const reviewGroups = [
-  {
-    title: "تسجيل الدخول والتهيئة",
-    role: null,
-    screens: [
-      ["01", "مدخل البوابات", "/entry"],
-      ["02", "دخول الزائر الاختياري", "/auth/visitor-login"],
-      ["03", "دخول صاحب المنشأة", "/auth/owner-login"],
-      ["04", "دخول الإدارة", "/auth/admin-login"],
-      ["05", "إنشاء حساب منشأة", "/owner/signup"],
-      ["06", "بيانات المنشأة", "/owner/establishment"],
-      ["07", "مراجعة الطلب", "/owner/submitted"],
-    ],
-  },
-  {
-    title: "بوابة الزائر",
-    role: null,
-    screens: [
-      ["08", "الرئيسية", "/visitor/home"],
-      ["09", "دليل المتاجر", "/visitor/stores"],
-      ["10", "الغذاء والبقالة", "/visitor/groceries"],
-      ["11", "المطاعم والمقاهي", "/visitor/restaurants"],
-      ["12", "الإلكترونيات", "/visitor/electronics"],
-      ["13", "الملابس والأحذية", "/visitor/fashion"],
-      ["14", "الأثاث والمفروشات", "/visitor/furniture"],
-      ["15", "مواد البناء", "/visitor/building"],
-      ["16", "الألمنيوم والزجاج", "/visitor/aluminum"],
-      ["17", "الخدمات", "/visitor/services"],
-      ["18", "الصحة", "/visitor/health"],
-      ["19", "الصيدليات", "/visitor/pharmacies"],
-      ["20", "مكاتب الخدمات", "/visitor/offices"],
-      ["21", "الورش والصيانة", "/visitor/maintenance"],
-      ["22", "الصرافة والتحويلات", "/visitor/exchange"],
-      ["23", "السيارات والعقارات", "/visitor/vehicles"],
-      ["24", "معارض السيارات", "/visitor/dealers"],
-      ["25", "العقارات والأراضي", "/visitor/property"],
-      ["26", "السوق المستعمل", "/visitor/used"],
-      ["27", "إنشاء إعلان مستعمل", "/visitor/used/new"],
-      ["28", "أسعار الصرف", "/visitor/exchange-rates"],
-      ["29", "الاستعلام عن الحوالات", "/visitor/remittance"],
-      ["30", "الوقود والخريطة", "/visitor/fuel"],
-      ["31", "شارك واربح", "/visitor/share"],
-      ["32", "البحث والتصفية", "/visitor/search?q=يافع"],
-      ["33", "السلة", "/visitor/cart"],
-      ["34", "الطلبات", "/visitor/orders"],
-      ["35", "المفضلة", "/visitor/favorites"],
-      ["36", "المحادثات", "/visitor/chats"],
-      ["37", "الإشعارات", "/visitor/notifications"],
-      ["38", "تفاصيل متجر", "/visitor/store/1"],
-      ["39", "تفاصيل منتج", "/visitor/product/1"],
-    ],
-  },
-  {
-    title: "بوابة صاحب المنشأة",
-    role: "owner",
-    screens: [
-      ["40", "لوحة المنشأة", "/owner/dashboard"],
-      ["41", "المنتجات", "/owner/products"],
-      ["42", "إضافة وتعديل منتج", "/owner/product/new"],
-      ["43", "بيانات المنشأة", "/owner/setup"],
-      ["44", "ترتيب الأقسام", "/owner/sections"],
-      ["45", "مشاركة المتجر", "/owner/share"],
-      ["46", "طلبات المتجر", "/owner/orders"],
-      ["47", "معاينة المتجر", "/owner/preview"],
-      ["48", "تقارير المنشأة ومؤشرات الأداء", "/owner/reports"],
-    ],
-  },
-  {
-    title: "بوابة الإدارة",
-    role: "admin",
-    screens: [
-      ["50", "لوحة الإدارة", "/admin/dashboard"],
-      ["51", "المستخدمون", "/admin/users"],
-      ["52", "المنشآت", "/admin/establishments"],
-      ["53", "المتاجر والفئات", "/admin/stores"],
-      ["54", "الطلبات", "/admin/orders"],
-      ["55", "الإعلانات", "/admin/ads"],
-      ["56", "الإعلانات المتحركة", "/admin/carousel"],
-      ["57", "مكتبة الصور", "/admin/media"],
-      ["58", "صور الأنشطة", "/admin/activity-images"],
-      ["59", "الأدوار والصلاحيات", "/admin/roles"],
-      ["60", "التسويات المالية", "/admin/settlements"],
-      ["61", "إدارة أسعار الصرف", "/admin/exchange-rates"],
-      ["62", "التقارير والتحليلات", "/admin/reports"],
-      ["63", "الإشعارات", "/admin/notifications"],
-      ["64", "الإحالات والمكافآت", "/admin/referrals"],
-      ["65", "الإعدادات العامة للسياسات والعمولة", "/admin/settings"],
-      ["66", "النسخ الاحتياطي وسجلات الأمان", "/admin/backup"],
-      ["67", "إدارة صور التطبيق", "/admin/app-images"],
-    ],
-  },
-] as const;
-
-function ReviewBoard() {
-  const [token, setToken] = useState("static-review-token");
-  useEffect(() => {
-    setToken(crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`);
-  }, []);
-  const [selectedGroup, setSelectedGroup] = useState<string>("all");
-  const [query, setQuery] = useState("");
-
-  const filteredGroups = useMemo(() => {
-    return reviewGroups
-      .filter((g) => selectedGroup === "all" || g.title === selectedGroup)
-      .map((g) => {
-        const screens = g.screens.filter(
-          ([num, name, screenPath]) =>
-            !query.trim() ||
-            num.includes(query) ||
-            name.toLowerCase().includes(query.toLowerCase()) ||
-            screenPath.toLowerCase().includes(query.toLowerCase())
-        );
-        return { ...g, screens };
-      })
-      .filter((g) => g.screens.length > 0);
-  }, [selectedGroup, query]);
-
-  const handleOpenPage = (screenPath: string, targetRole: Role) => {
-    if (targetRole) {
-      safeStorage.setItem("yafa-role", targetRole);
-      if (typeof document !== "undefined") {
-        document.cookie = `yafa-role=${targetRole}; path=/; SameSite=Lax`;
-      }
-    }
-    route(screenPath);
-  };
-
-  return <main className="review-board" dir="rtl">
-    <header className="review-board-header">
-      <div>
-        <span className="eyebrow">وضع المراجعة الشاملة</span>
-        <h1>لوحة جميع صفحات يافع ون (61 شاشة)</h1>
-        <p>معاينة لكافة شاشات وبوابات المنصة. يمكنك تصفية الشاشات بحسب البوابة أو فتح أي شاشة واختبارها مباشرة في وضع ملء الشاشة.</p>
-      </div>
-      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
-        <Button kind="gold" onClick={() => route("/")}>
-          <ChevronLeft /> العودة لتطبيق الزائر
-        </Button>
-      </div>
-    </header>
-
-    <div style={{ margin: "16px 0", display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
-      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-        <button
-          className={`btn ${selectedGroup === "all" ? "btn-gold" : "btn-outline"}`}
-          onClick={() => setSelectedGroup("all")}
-          style={{ padding: "6px 14px", fontSize: "12px" }}
-        >
-          الكل (61)
-        </button>
-        {reviewGroups.map((g) => (
-          <button
-            key={g.title}
-            className={`btn ${selectedGroup === g.title ? "btn-gold" : "btn-outline"}`}
-            onClick={() => setSelectedGroup(g.title)}
-            style={{ padding: "6px 14px", fontSize: "12px" }}
-          >
-            {g.title} ({g.screens.length})
-          </button>
-        ))}
-      </div>
-      <div style={{ minWidth: "240px", flex: 1, maxWidth: "380px" }}>
-        <div className="search-row" style={{ margin: 0 }}>
-          <Search />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="ابحث برقم الشاشة أو الاسم أو المسار..."
-          />
-        </div>
-      </div>
-    </div>
-
-    {filteredGroups.length ? (
-      filteredGroups.map((group) => (
-        <section className="review-group" key={group.title}>
-          <div className="review-group-title">
-            <h2>{group.title}</h2>
-            <span>{group.screens.length} شاشات</span>
-          </div>
-          <div className="review-phone-grid">
-            {group.screens.map(([number, name, screenPath]) => {
-              const source = screenPath;
-              return (
-                <article className="review-card" key={number}>
-                  <div className="review-label" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
-                    <div>
-                      <b>{number}</b>
-                      <span>{name}</span>
-                      <code>{screenPath}</code>
-                    </div>
-                    <button
-                      className="btn btn-outline"
-                      style={{ padding: "4px 8px", fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "4px" }}
-                      onClick={() => handleOpenPage(screenPath, group.role as Role)}
-                    >
-                      <Eye style={{ width: "13px", height: "13px" }} /> فتح واختبار
-                    </button>
-                  </div>
-                  <div className="review-phone">
-                    <div className="review-speaker" />
-                    <iframe
-                      title={`${number} — ${name}`}
-                      src={source}
-                      loading="lazy"
-                      tabIndex={-1}
-                      sandbox="allow-scripts allow-same-origin allow-forms"
-                    />
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-      ))
-    ) : (
-      <div className="empty" style={{ margin: "40px auto", maxWidth: "400px" }}>
-        <Box />
-        <h3>لا توجد شاشات مطابقة لبحثك</h3>
-        <p>جرب البحث بكلمة أخرى أو قم بإلغاء التصفية.</p>
-        <Button kind="outline" onClick={() => { setQuery(""); setSelectedGroup("all"); }}>عرض جميع الشاشات</Button>
-      </div>
-    )}
-  </main>;
-}
 
 function VisitorNotificationsPage() {
   const [notifications, setNotifications] = useState<AdminRecordItem[]>([]);
@@ -9447,13 +6648,15 @@ function VisitorProfessionalsPage() {
               <b>صورة شخصية أو صورة العمل (اختياري)</b>
               <input
                 type="file"
-                accept="image/*"
-                onChange={(e) => {
+                accept="image/jpeg,image/png,image/webp"
+                onChange={async (e) => {
                   const f = e.target.files?.[0];
-                  if (f) {
-                    setPhotoFile(f);
-                    setPhotoPreview(URL.createObjectURL(f));
-                  }
+                  e.target.value = "";
+                  if (!f) return;
+                  const sig = await validateImageFileSignature(f, 15_000_000);
+                  if (!sig.valid) return toastMessage(sig.error);
+                  setPhotoFile(f);
+                  setPhotoPreview(URL.createObjectURL(f));
                 }}
               />
             </label>
@@ -9468,7 +6671,11 @@ function VisitorProfessionalsPage() {
   );
 }
 
-export default function App() {
+export default function App({
+  AdminWorkspace,
+}: {
+  AdminWorkspace?: ComponentType<AdminWorkspaceProps>;
+} = {}) {
   const [mounted, setMounted] = useState(false);
   const [path, setPath] = useState("/");
   const [role, setRole] = useState<Role>(null);
@@ -9505,6 +6712,7 @@ export default function App() {
   }, []);
 
   const [sessionVerifiedAdmin, setSessionVerifiedAdmin] = useState(false);
+  const [sessionVerifiedOwner, setSessionVerifiedOwner] = useState(false);
   const [fbAuthTick, setFbAuthTick] = useState(0);
 
   useEffect(() => {
@@ -9512,7 +6720,15 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, () => {
       setFbAuthTick((n) => n + 1);
     });
-    return () => unsub();
+    const onOwnerVerified = (e: Event) => {
+      const verified = Boolean((e as CustomEvent<boolean>).detail);
+      setSessionVerifiedOwner(verified);
+    };
+    window.addEventListener("yafa-owner-verified", onOwnerVerified);
+    return () => {
+      unsub();
+      window.removeEventListener("yafa-owner-verified", onOwnerVerified);
+    };
   }, []);
 
   useEffect(() => {
@@ -9527,18 +6743,18 @@ export default function App() {
       } catch {}
 
       try {
-        const res = await fetch("/api/session", { credentials: "include" });
-        const json = res.ok ? await res.json() : null;
+        const res = await fetch(getApiUrl("/api/session"), { credentials: "include" });
+        const json = res.ok ? await readApiJson(res) : null;
         if (cancelled) return;
 
         if (!json || !json.authenticated) {
-          // If Firebase persists a verified admin user across server restarts, silently restore server session
+          // Restore persisted Firebase admin OR email-verified Firebase owner session across server restarts / Android APK launches
           if (auth.currentUser) {
             const fbCheck = await verifyFirebaseAdminAuthority();
-            if (fbCheck.isAdmin && fbCheck.email) {
+            if (fbCheck.isAdmin && fbCheck.email && !IS_PUBLIC_APP_ONLY) {
               const idToken = await auth.currentUser.getIdToken(true).catch(() => "");
               if (idToken) {
-                const syncRes = await fetch("/api/session", {
+                const syncRes = await fetch(getApiUrl("/api/session"), {
                   method: "POST",
                   headers: { "Content-Type": "application/json", "x-requested-with": "XMLHttpRequest" },
                   credentials: "include",
@@ -9548,10 +6764,11 @@ export default function App() {
                     firebaseIdToken: idToken,
                   }),
                 });
-                const syncJson = await syncRes.json().catch(() => null);
+                const syncJson = await readApiJson(syncRes);
                 if (!cancelled && syncRes.ok && syncJson?.success) {
                   await syncAdminFirestoreIdentity();
                   setSessionVerifiedAdmin(true);
+                  setSessionVerifiedOwner(false);
                   setRole("admin");
                   safeStorage.setItem("yafa-role", "admin");
                   if (typeof document !== "undefined") {
@@ -9561,10 +6778,43 @@ export default function App() {
                 }
               }
             }
+
+            await auth.currentUser.reload().catch(() => {});
+            const currentFb = auth.currentUser;
+            const fbEmail = (currentFb?.email || "").toLowerCase();
+            if (
+              currentFb &&
+              currentFb.emailVerified &&
+              fbEmail &&
+              !fbEmail.endsWith("@phone.yafaone.app") &&
+              !fbCheck.isAdmin
+            ) {
+              let userRoleInFirestore = "owner";
+              try {
+                const uSnap = await getDoc(doc(db, "users", currentFb.uid));
+                if (uSnap.exists() && (uSnap.data() as any)?.role) {
+                  userRoleInFirestore = String((uSnap.data() as any).role);
+                }
+              } catch {}
+
+              if (userRoleInFirestore !== "customer") {
+                try {
+                  await finalizeVerifiedOwnerSession(currentFb, (r) => {
+                    if (!cancelled) setRole(r);
+                  });
+                  if (!cancelled) {
+                    setSessionVerifiedAdmin(false);
+                    setSessionVerifiedOwner(true);
+                  }
+                  return;
+                } catch {}
+              }
+            }
           }
 
           if (!cancelled) {
             setSessionVerifiedAdmin(false);
+            setSessionVerifiedOwner(false);
             if (role === "owner" || role === "admin") {
               setRole(null);
               safeStorage.removeItem("yafa-role");
@@ -9575,18 +6825,30 @@ export default function App() {
 
         const serverRole = json.role;
         if (serverRole === "admin") {
+          if (IS_PUBLIC_APP_ONLY) {
+            if (!cancelled) {
+              setSessionVerifiedAdmin(false);
+              setSessionVerifiedOwner(false);
+              setRole(null);
+              safeStorage.removeItem("yafa-role");
+            }
+            return;
+          }
           let verified = false;
           if (auth.currentUser) {
             const fbCheck = await verifyFirebaseAdminAuthority();
-            verified = fbCheck.isAdmin;
+            verified = fbCheck.isAdmin && json.emailVerified !== false;
             if (verified) {
               await syncAdminFirestoreIdentity();
             }
           } else {
-            verified = json.email === "majdaltrki8@gmail.com" || json.authMethod === "payload";
+            verified =
+              json.emailVerified === true &&
+              (json.authMethod === "firebase" || json.authMethod === "payload");
           }
           if (!cancelled) {
             setSessionVerifiedAdmin(verified);
+            setSessionVerifiedOwner(false);
             if (verified) {
               setRole("admin");
               safeStorage.setItem("yafa-role", "admin");
@@ -9596,13 +6858,26 @@ export default function App() {
             }
           }
         } else if (serverRole === "owner") {
-          setSessionVerifiedAdmin(false);
-          setRole("owner");
-          safeStorage.setItem("yafa-role", "owner");
-          if (json.phone) safeStorage.setItem("yafa-owner-phone", json.phone);
-          if (json.name) safeStorage.setItem("yafa-draft-owner-name", json.name);
+          const emailVerifiedOnServer = json.emailVerified === true;
+          const firebaseMismatchUnverified = Boolean(auth.currentUser && !auth.currentUser.emailVerified);
+          if (!emailVerifiedOnServer || firebaseMismatchUnverified) {
+            setSessionVerifiedAdmin(false);
+            setSessionVerifiedOwner(false);
+            setRole(null);
+            safeStorage.removeItem("yafa-role");
+            await fetch(getApiUrl("/api/session"), { method: "DELETE", credentials: "include" }).catch(() => {});
+          } else {
+            setSessionVerifiedAdmin(false);
+            setSessionVerifiedOwner(true);
+            setRole("owner");
+            safeStorage.setItem("yafa-role", "owner");
+            if (json.email) safeStorage.setItem("yafa-user-email", json.email);
+            if (json.phone) safeStorage.setItem("yafa-owner-phone", json.phone);
+            if (json.name) safeStorage.setItem("yafa-draft-owner-name", json.name);
+          }
         } else if (serverRole === "visitor") {
           setSessionVerifiedAdmin(false);
+          setSessionVerifiedOwner(false);
           if (json.phone) {
             safeStorage.setItem("yafa-visitor-auth", json.phone);
             safeStorage.setItem("yafa-customer-phone", json.phone);
@@ -9614,13 +6889,17 @@ export default function App() {
           }
         } else {
           setSessionVerifiedAdmin(false);
+          setSessionVerifiedOwner(false);
           if (role === "owner" || role === "admin") {
             setRole(null);
             safeStorage.removeItem("yafa-role");
           }
         }
       } catch {
-        if (!cancelled) setSessionVerifiedAdmin(false);
+        if (!cancelled) {
+          setSessionVerifiedAdmin(false);
+          setSessionVerifiedOwner(false);
+        }
       }
     };
 
@@ -9666,22 +6945,39 @@ export default function App() {
     if (cleanPath === "/" || cleanPath === "/index.html") return <VisitorHome />;
     if (cleanPath === "/visitor/home") return <VisitorHome />;
     if (cleanPath === "/review-board") {
-      if (effectiveRole !== "admin" || !sessionVerifiedAdmin) return <PortalGate portal="admin" path={cleanPath} />;
-      return <ReviewBoard />;
+      if (IS_PUBLIC_APP_ONLY || !AdminWorkspace || effectiveRole !== "admin" || !sessionVerifiedAdmin) {
+        return <PortalGate portal="admin" path={cleanPath} />;
+      }
+      return (
+        <Suspense fallback={<Loading />}>
+          <AdminWorkspace mode="review-board" setRole={setRole} />
+        </Suspense>
+      );
     }
     if (cleanPath === "/entry") return <Entry />;
     if (cleanPath === "/audit") {
-      if (effectiveRole !== "admin" || !sessionVerifiedAdmin) return <PortalGate portal="admin" path={cleanPath} />;
-      return <Audit />;
+      if (IS_PUBLIC_APP_ONLY || !AdminWorkspace || effectiveRole !== "admin" || !sessionVerifiedAdmin) {
+        return <PortalGate portal="admin" path={cleanPath} />;
+      }
+      return (
+        <Suspense fallback={<Loading />}>
+          <AdminWorkspace mode="audit" setRole={setRole} />
+        </Suspense>
+      );
     }
     if (cleanPath === "/auth/visitor-login") return <VisitorLoginPrompt setRole={setRole} />;
     if (cleanPath === "/auth/owner-login") return <Auth kind="owner" setRole={setRole} />;
-    if (cleanPath === "/auth/admin-login") return <Auth kind="admin" setRole={setRole} />;
+    if (cleanPath === "/auth/admin-login") {
+      if (IS_PUBLIC_APP_ONLY || !AdminWorkspace) return <PortalGate portal="admin" path={cleanPath} />;
+      return <Auth kind="admin" setRole={setRole} />;
+    }
     if (cleanPath === "/owner/signup") return <SignupFlow setRole={setRole} />;
-    if (cleanPath.startsWith("/owner/") && effectiveRole !== "owner") return <PortalGate portal="owner" path={cleanPath} />;
+    if (cleanPath.startsWith("/owner/") && (effectiveRole !== "owner" || !sessionVerifiedOwner)) {
+      return <PortalGate portal="owner" path={cleanPath} />;
+    }
     if (cleanPath === "/owner/establishment") return <OwnerDashboard setRole={setRole} />;
     if (cleanPath === "/owner/submitted") return <OwnerDashboard setRole={setRole} />;
-    if (cleanPath.startsWith("/admin/") && (effectiveRole !== "admin" || !sessionVerifiedAdmin)) {
+    if (cleanPath.startsWith("/admin/") && (IS_PUBLIC_APP_ONLY || !AdminWorkspace || effectiveRole !== "admin" || !sessionVerifiedAdmin)) {
       return <PortalGate portal="admin" path={cleanPath} />;
     }
     if (cleanPath === "/visitor/share") return <ShareEarn />;
@@ -9712,75 +7008,28 @@ export default function App() {
     if (cleanPath === "/owner/ads") return <OwnerDashboard setRole={setRole} />;
     if (cleanPath === "/owner/reports") return <OwnerReports setRole={setRole} />;
     if (cleanPath === "/owner/preview") return <OwnerPreview />;
-    if (cleanPath === "/admin/app-images") {
+    if (cleanPath === "/admin/app-images" && AdminWorkspace && !IS_PUBLIC_APP_ONLY) {
       return (
-        <div className="min-h-screen bg-[#f4f7f5] pb-24 relative" dir="rtl">
-          <header className="bg-[#064b3d] text-white p-3.5 flex items-center justify-between sticky top-0 z-30 shadow-md">
-            <div className="flex items-center gap-2.5">
-              <button
-                type="button"
-                className="flex items-center gap-1 text-[#eedab0] font-bold text-xs hover:text-white"
-                onClick={() => route("/admin/dashboard")}
-              >
-                <ChevronLeft className="w-4 h-4 transform rotate-180" />
-                <span>لوحة الإدارة</span>
-              </button>
-              <span className="text-white/30">|</span>
-              <div className="flex items-center gap-2">
-                <Image className="w-5 h-5 text-[#eedab0]" />
-                <div>
-                  <h1 className="text-sm font-bold">إدارة صور التطبيق</h1>
-                  <p className="text-[10px] text-emerald-200">تحكم شامل لجميع صور وبنرات وأيقونات التطبيق مع القص والتحسين</p>
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white"
-              onClick={() => route("/admin/dashboard")}
-              aria-label="العودة للوحة الإدارة"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </header>
-          <main className="max-w-5xl mx-auto p-3.5 pb-28">
-            <AppImageManager
-              onAudit={(action, target) => recordAdminAudit(action, "إدارة صور التطبيق", target)}
-              onNavigate={(p) => route(p)}
-            />
-          </main>
-          <AdminBottomNav setRole={setRole} />
-        </div>
+        <Suspense fallback={<Loading />}>
+          <AdminWorkspace mode="app-images" setRole={setRole} />
+        </Suspense>
       );
     }
-    if (cleanPath === "/admin/appearance") {
+    if (cleanPath === "/admin/appearance" && AdminWorkspace && !IS_PUBLIC_APP_ONLY) {
       return (
-        <div className="min-h-screen bg-[#f4f7f5] pb-24" dir="rtl">
-          <header className="bg-[#064b3d] text-white p-3.5 flex items-center justify-between sticky top-0 z-30 shadow-md">
-            <div className="flex items-center gap-2">
-              <Palette className="w-5 h-5 text-[#eedab0]" />
-              <div>
-                <h1 className="text-sm font-bold">إدارة المظهر والمحتوى الحي</h1>
-                <p className="text-[10px] text-emerald-200">تخصيص الألوان والهوية وترتيب الأقسام لحظياً</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white"
-              onClick={() => route("/admin/dashboard")}
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </header>
-          <main className="max-w-4xl mx-auto p-3">
-            <AppearanceManager />
-          </main>
-          <AdminBottomNav setRole={setRole} />
-        </div>
+        <Suspense fallback={<Loading />}>
+          <AdminWorkspace mode="appearance" setRole={setRole} />
+        </Suspense>
       );
     }
     const adminType = cleanPath.match(/^\/admin\/([^/]+)$/)?.[1];
-    if (adminType && adminMeta[adminType]) return <AdminPage type={adminType} setRole={setRole} />;
+    if (adminType && ADMIN_SECTION_KEYS.has(adminType) && AdminWorkspace && !IS_PUBLIC_APP_ONLY) {
+      return (
+        <Suspense fallback={<Loading />}>
+          <AdminWorkspace mode="section" adminType={adminType} setRole={setRole} />
+        </Suspense>
+      );
+    }
     return <main className="state-page" style={{ padding: "40px 20px", maxWidth: "480px", margin: "0 auto", textAlign: "center" }}>
       <div style={{ background: "rgba(199, 148, 44, 0.12)", color: "#c7942c", width: "64px", height: "64px", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px auto" }}>
         <AlertTriangle style={{ width: "32px", height: "32px" }} />
@@ -9792,10 +7041,10 @@ export default function App() {
         <Button kind="outline" onClick={() => route("/owner/dashboard")}>بوابة صاحب المنشأة</Button>
       </div>
     </main>;
-  }, [path, role, effectiveRole, sessionVerifiedAdmin]);
+  }, [path, role, effectiveRole, sessionVerifiedAdmin, sessionVerifiedOwner, AdminWorkspace]);
 
   const appImages = useAppImages();
   const splashIconUrl = resolveSlotPrimaryImage(appImages, "splash_icon", "/icons/icon-512.png");
 
-  return <div dir="rtl" style={{ color: green }}>{showSplash && <div className="web-splash" role="status" aria-label="جاري تشغيل يافع ون"><img src={splashIconUrl} alt="يافع ون | YAFA ONE" /><span>يافع ون | YAFA ONE</span></div>}{content}<Toast />{effectiveRole === "admin" && sessionVerifiedAdmin && !reviewParamsState.isReviewFrame && path !== "/review-board" && <><button className="audit-link" onClick={() => route("/audit")}>خريطة 40 شاشة</button><button className="review-board-link" onClick={() => route("/review-board")}>لوحة الصفحات</button></>}</div>;
+  return <div dir="rtl" style={{ color: green }}>{showSplash && <div className="web-splash" role="status" aria-label="جاري تشغيل يافع ون"><img src={splashIconUrl} alt="يافع ون | YAFA ONE" /><span>يافع ون | YAFA ONE</span></div>}{content}<Toast />{!IS_PUBLIC_APP_ONLY && effectiveRole === "admin" && sessionVerifiedAdmin && !reviewParamsState.isReviewFrame && path !== "/review-board" && <><button className="audit-link" onClick={() => route("/audit")}>خريطة 40 شاشة</button><button className="review-board-link" onClick={() => route("/review-board")}>لوحة الصفحات</button></>}</div>;
 }

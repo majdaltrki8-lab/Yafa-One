@@ -5,6 +5,13 @@ dist/
 build/
 .cache/
 .env*
+!.env.example
+*.jks
+*.keystore
+*.p12
+*.pem
+data/phone-auth-db.json
+data/security-audit-log.json
 next-env.d.ts
 *.tsbuildinfo
 *-debug.log*

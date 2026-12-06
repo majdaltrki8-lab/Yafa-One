@@ -852,6 +852,7 @@ export const ADMIN_SECTION_KEYS = new Set([
   "professionals",
   "settlements",
   "appearance",
+  "fees",
 ]);
 
 export interface AdminWorkspaceProps {

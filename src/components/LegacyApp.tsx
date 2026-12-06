@@ -6977,6 +6977,16 @@ export default function App({
     }
     if (cleanPath === "/owner/establishment") return <OwnerDashboard setRole={setRole} />;
     if (cleanPath === "/owner/submitted") return <OwnerDashboard setRole={setRole} />;
+    if (cleanPath === "/admin" || cleanPath === "/admin/") {
+      if (IS_PUBLIC_APP_ONLY || !AdminWorkspace || effectiveRole !== "admin" || !sessionVerifiedAdmin) {
+        return <PortalGate portal="admin" path="/admin/dashboard" />;
+      }
+      return (
+        <Suspense fallback={<Loading />}>
+          <AdminWorkspace mode="section" adminType="dashboard" setRole={setRole} />
+        </Suspense>
+      );
+    }
     if (cleanPath.startsWith("/admin/") && (IS_PUBLIC_APP_ONLY || !AdminWorkspace || effectiveRole !== "admin" || !sessionVerifiedAdmin)) {
       return <PortalGate portal="admin" path={cleanPath} />;
     }

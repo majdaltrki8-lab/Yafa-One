@@ -273,6 +273,7 @@ const adminMeta: Record<string, [string, string]> = {
   professionals: ["إدارة أصحاب المهن", "مراجعة طلبات الحرفيين والمهنيين واعتمادها ونشرها للزوار"],
   settlements: ["التسويات والتتبع المالي", "متابعة المبيعات وعمولة المنصة 0%"],
   appearance: ["إدارة المظهر والمحتوى الحي", "تخصيص الألوان والسمات، الشعار، البنرات، وترتيب أقسام التطبيق دون إعادة بناء"],
+  fees: ["إدارة رسوم المنصة", "التحكم في رسوم التسجيل، الاشتراكات، الإعلانات، وعمولة المنصة (0%)"],
 };
 
 function ServerSecurityAuditPanel() {
@@ -596,23 +597,34 @@ function AdminGeneralPortal({ setRole }: { setRole: (r: Role) => void }) {
         </header>
 
         <main className="flex-1 overflow-y-auto overflow-x-hidden pb-28 relative">
-          <section className="relative bg-[#0c3829] text-white pt-5 pb-7 px-5 shadow-md overflow-hidden" style={{ borderBottomLeftRadius: "38px", borderBottomRightRadius: "38px" }}>
-            <div className="absolute inset-0 opacity-20 mix-blend-luminosity bg-cover bg-center pointer-events-none" style={{ backgroundImage: `url(${adminHeroImg})` }} />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#0c3829]/80 via-[#0c3829]/95 to-[#0c3829]" />
-            <div className="relative z-10 flex items-center justify-between">
+          <section className="bg-[#14283F] text-white px-4 py-3.5 shadow-md flex items-center justify-between border-b border-[#D4AF37]/30">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-xl bg-[#D4AF37] text-[#14283F] flex items-center justify-center font-black shadow-xs">
+                <span>يافع</span>
+              </div>
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xl font-black text-[#e4c485] tracking-tight">يافع ون</span>
-                  <span className="text-white/40 font-light text-base">|</span>
-                  <span className="text-lg font-bold text-white tracking-wide">Yafa One</span>
-                </div>
-                <p className="text-[12px] text-[#e4c485]/90 mt-0.5 font-medium">منصتك لخدمات أسهل</p>
+                <h1 className="text-[14.5px] font-black text-white tracking-tight">يافع ون | الإدارة العامة</h1>
+                <p className="text-[11px] text-[#D4AF37] font-bold">المدير العام: ماجد التركي</p>
               </div>
-              <div className="flex items-center gap-1.5 bg-black/25 backdrop-blur-sm px-3 py-1.5 rounded-2xl border border-[#cfa45b]/30">
-                <span className="w-2.5 h-7 bg-[#cfa45b] rounded-full block transform rotate-6" />
-                <span className="w-2.5 h-5 bg-white/80 rounded-full block transform rotate-6" />
-                <span className="w-2.5 h-3 bg-[#e4c485] rounded-full block transform rotate-6" />
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 bg-white/10 px-2.5 py-1 rounded-xl border border-[#D4AF37]/30 text-white text-[10px] font-bold">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span>ماجد التركي</span>
               </div>
+              <button
+                type="button"
+                className="w-8 h-8 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center hover:bg-rose-500/30 transition-colors"
+                title="تسجيل الخروج"
+                onClick={async () => {
+                  await clearServerAndFirebaseSession();
+                  setRole(null);
+                  safeStorage.removeItem("yafa-role");
+                  route("/auth/admin-login");
+                }}
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
             </div>
           </section>
 
@@ -624,23 +636,6 @@ function AdminGeneralPortal({ setRole }: { setRole: (r: Role) => void }) {
               </div>
               <div className="w-10 h-10 rounded-xl bg-[#fbf3de] border border-[#cfa45b]/25 flex items-center justify-center text-[#0c3829] shadow-sm">
                 <ShieldCheck className="w-5 h-5 text-[#0c3829]" />
-              </div>
-            </section>
-
-            <section className="bg-[#0e3b2b] text-white rounded-[22px] p-3.5 shadow-md flex items-center justify-between relative overflow-hidden cursor-pointer" onClick={() => setAdminProfileOpen(true)}>
-              <div className="absolute -left-6 -bottom-6 w-20 h-20 bg-white/5 rounded-full blur-sm pointer-events-none" />
-              <div className="flex items-center gap-3 z-10">
-                <div className="w-12 h-12 rounded-full bg-[#f6ebd4] flex items-center justify-center text-[#0e3b2b] shadow-inner shrink-0">
-                  <UserRound className="w-6 h-6 text-[#0e3b2b]" />
-                </div>
-                <div>
-                  <h2 className="text-[14.5px] font-bold text-white tracking-wide">المدير: ماجد التركي</h2>
-                  <p className="text-[11px] text-[#e4c485] font-medium">الصلاحية: مدير عام النظام</p>
-                </div>
-              </div>
-              <div className="bg-[#eedab0] text-[#0e3b2b] text-[10.5px] font-bold px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 shadow-sm border border-[#cfa45b]/40 z-10">
-                <Crown className="w-3.5 h-3.5 text-amber-800" />
-                <span>مدير عام النظام</span>
               </div>
             </section>
 
@@ -712,6 +707,22 @@ function AdminGeneralPortal({ setRole }: { setRole: (r: Role) => void }) {
                 <div>
                   <h3 className="text-[13px] font-black text-white">إدارة صور التطبيق</h3>
                   <p className="text-[10.5px] text-[#e4c485] font-medium">تغيير، إضافة، حذف، قص وتحسين صور جميع صفحات التطبيق من مكان واحد</p>
+                </div>
+              </div>
+              <div className="bg-[#eedab0] text-[#0c3829] text-[10px] font-black px-2.5 py-1 rounded-lg shrink-0 flex items-center gap-1">
+                <span>فتح</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </div>
+            </section>
+
+            <section className="bg-gradient-to-l from-[#1b4d3e] to-[#0e3b2b] text-white rounded-2xl p-3 border border-[#cfa45b]/50 shadow-md flex items-center justify-between gap-2 cursor-pointer hover:brightness-105 transition-all" onClick={() => route("/admin/fees")}>
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-[#eedab0] text-[#0c3829] flex items-center justify-center shrink-0 shadow-xs">
+                  <CircleDollarSign className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-[13px] font-black text-white">إدارة رسوم المنصة والعمولة</h3>
+                  <p className="text-[10.5px] text-[#e4c485] font-medium">العمولة 0%، رسوم التسجيل، الاشتراكات والإعلانات</p>
                 </div>
               </div>
               <div className="bg-[#eedab0] text-[#0c3829] text-[10px] font-black px-2.5 py-1 rounded-lg shrink-0 flex items-center gap-1">
@@ -996,7 +1007,7 @@ function AdminSectionDetailView({ section, setRole }: { section: string; setRole
     event.target.value = "";
     if (!file) return;
     const validation = await validateImageFileSignature(file, 15_000_000);
-    if (!validation.ok) return toastMessage(validation.error || "ملف الصورة غير صالح");
+    if (!validation.valid) return toastMessage(validation.error || "ملف الصورة غير صالح");
     if (formPreviewUrl && formPreviewUrl.startsWith("blob:")) {
       URL.revokeObjectURL(formPreviewUrl);
     }
@@ -2091,7 +2102,7 @@ function ActivityImageAdmin() {
     event.target.value = "";
     if (!file || remittanceLockRef.current || uploadingRemittance) return;
     const sig = await validateImageFileSignature(file, 15_000_000);
-    if (!sig.ok) return toastMessage(sig.error || "اختر ملف صورة صالحًا");
+    if (!sig.valid) return toastMessage(sig.error || "اختر ملف صورة صالحًا");
 
     remittanceLockRef.current = true;
     setUploadingRemittance(true);
@@ -2132,7 +2143,7 @@ function ActivityImageAdmin() {
     event.target.value = "";
     if (!file || activityLockRef.current || uploadingActivity) return;
     const sig = await validateImageFileSignature(file, 15_000_000);
-    if (!sig.ok) return toastMessage(sig.error || "اختر ملف صورة صالحًا");
+    if (!sig.valid) return toastMessage(sig.error || "اختر ملف صورة صالحًا");
 
     activityLockRef.current = true;
     setUploadingActivity(`${target}-${id}`);
@@ -2347,7 +2358,7 @@ function CarouselAdmin() {
     event.target.value = "";
     if (!file || uploadLockRef.current || uploadingId !== null) return;
     const sig = await validateImageFileSignature(file, 15_000_000);
-    if (!sig.ok) return toastMessage(sig.error || "فشل الرفع: اختر ملف صورة صالحاً");
+    if (!sig.valid) return toastMessage(sig.error || "فشل الرفع: اختر ملف صورة صالحاً");
 
     uploadLockRef.current = true;
     setUploadingId(id);
@@ -2800,5 +2811,202 @@ export default function LegacyAdminWorkspace({
       </div>
     );
   }
+  if (section === "fees") {
+    return (
+      <div className="min-h-screen bg-[#121615] flex items-center justify-center p-0 md:p-6 text-slate-800 antialiased font-sans" dir="rtl">
+        <div className="relative w-full max-w-[430px] min-h-screen md:min-h-[915px] md:h-[915px] bg-[#f5f8f5] overflow-y-auto overflow-x-hidden md:rounded-[52px] shadow-2xl flex flex-col justify-between border-4 border-black/40">
+          <header className="sticky top-0 z-40 bg-[#0c3829] text-white p-3.5 shadow-md flex items-center justify-between">
+            <button type="button" className="flex items-center gap-1 text-[#e4c485] font-bold text-xs" onClick={() => route("/admin/dashboard")}>
+              <ChevronLeft className="w-4 h-4 transform rotate-180" />
+              <span>لوحة الإدارة</span>
+            </button>
+            <h1 className="text-sm font-extrabold text-white">إدارة رسوم المنصة والعمولة</h1>
+            <button type="button" className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-white" onClick={() => route("/admin/dashboard")}>
+              <X className="w-4 h-4" />
+            </button>
+          </header>
+          <main className="flex-1 p-3 pb-28">
+            <PlatformFeesAdmin />
+          </main>
+          <AdminBottomNav setRole={setRole} />
+        </div>
+      </div>
+    );
+  }
   return <AdminSectionDetailView key={section} section={section} setRole={setRole} />;
+}
+
+function PlatformFeesAdmin() {
+  const [commissionPercent, setCommissionPercent] = useState("0");
+  const [regFee, setRegFee] = useState("0");
+  const [monthlySubFee, setMonthlySubFee] = useState("0");
+  const [annualSubFee, setAnnualSubFee] = useState("0");
+  const [adFee24h, setAdFee24h] = useState("5000");
+  const [freeTrialDays, setFreeTrialDays] = useState("30");
+  const [feesEnabled, setFeesEnabled] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [successMsg, setSuccessMsg] = useState("");
+  const [errorMsg, setErrorMsg] = useState("");
+
+  useEffect(() => {
+    getDoc(doc(db, "settings", "platformFees"))
+      .then((snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          if (data.commissionPercent !== undefined) setCommissionPercent(String(data.commissionPercent));
+          if (data.regFee !== undefined) setRegFee(String(data.regFee));
+          if (data.monthlySubFee !== undefined) setMonthlySubFee(String(data.monthlySubFee));
+          if (data.annualSubFee !== undefined) setAnnualSubFee(String(data.annualSubFee));
+          if (data.adFee24h !== undefined) setAdFee24h(String(data.adFee24h));
+          if (data.freeTrialDays !== undefined) setFreeTrialDays(String(data.freeTrialDays));
+          if (data.feesEnabled !== undefined) setFeesEnabled(Boolean(data.feesEnabled));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSaveFees = async (e: FormEvent) => {
+    e.preventDefault();
+    setErrorMsg("");
+    setSuccessMsg("");
+    setSaving(true);
+    try {
+      const authority = await verifyFirebaseAdminAuthority();
+      if (!authority.isAdmin) {
+        throw new Error(authority.reason || "غير مصرح: يتطلب حساب المدير العام ماجد التركي");
+      }
+
+      const payload = {
+        commissionPercent: Number(commissionPercent) || 0,
+        regFee: Number(regFee) || 0,
+        monthlySubFee: Number(monthlySubFee) || 0,
+        annualSubFee: Number(annualSubFee) || 0,
+        adFee24h: Number(adFee24h) || 0,
+        freeTrialDays: Number(freeTrialDays) || 30,
+        feesEnabled: Boolean(feesEnabled),
+        updatedAt: new Date().toISOString(),
+        adminName: "المدير العام ماجد التركي",
+      };
+
+      await setDoc(doc(db, "settings", "platformFees"), payload, { merge: true });
+      recordAdminAudit("تحديث رسوم المنصة والعمولة", "إدارة رسوم المنصة", `عمولة: ${commissionPercent}% · اشتراك: ${monthlySubFee} ر.ي`);
+      setSuccessMsg("تم حفظ ونشر رسوم المنصة والعمولة بنجاح في Firebase وتطبيقها على جميع المستخدمين");
+      toastMessage("تم حفظ ونشر رسوم المنصة بنجاح");
+    } catch (err: any) {
+      setErrorMsg(err?.message || "تعذر حفظ إعدادات الرسوم");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-2xl p-4 shadow-sm border border-emerald-900/15 space-y-4" dir="rtl">
+      <div>
+        <h2 className="text-base font-extrabold text-[#0c3829]">إدارة رسوم المنصة وعمولة المبيعات</h2>
+        <p className="text-xs text-slate-500">تحكم شامل في رسوم التسجيل، الاشتراكات، الإعلانات، وعمولة المنصة (افتراضياً 0 ريال / 0%)</p>
+      </div>
+
+      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
+        المدير المسؤول: <b>ماجد التركي (Super Admin)</b>. جميع التعديلات تُحفظ في Firebase وتُطبق فوراً على مستوى النظام.
+      </div>
+
+      {errorMsg && <div className="p-3 rounded-xl bg-rose-50 text-rose-700 text-xs font-bold">{errorMsg}</div>}
+      {successMsg && <div className="p-3 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-bold">{successMsg}</div>}
+
+      <form onSubmit={handleSaveFees} className="space-y-3">
+        <label className="block text-xs font-bold text-slate-700">
+          عمولة المنصة من المبيعات (%)
+          <input
+            type="number"
+            min="0"
+            max="100"
+            step="0.1"
+            className="w-full mt-1 p-2.5 rounded-xl border border-slate-200 text-sm font-bold bg-slate-50 focus:bg-white"
+            value={commissionPercent}
+            onChange={(e) => setCommissionPercent(e.target.value)}
+          />
+          <small className="text-[10px] text-emerald-700 block mt-0.5">الافتراضي والمعتمد حالياً: 0% (صفر ريال عمولة للمبيعات)</small>
+        </label>
+
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block text-xs font-bold text-slate-700">
+            رسوم تسجيل المنشأة (ر.ي)
+            <input
+              type="number"
+              min="0"
+              className="w-full mt-1 p-2.5 rounded-xl border border-slate-200 text-sm font-bold"
+              value={regFee}
+              onChange={(e) => setRegFee(e.target.value)}
+            />
+          </label>
+          <label className="block text-xs font-bold text-slate-700">
+            مدة التجربة المجانية (أيام)
+            <input
+              type="number"
+              min="0"
+              className="w-full mt-1 p-2.5 rounded-xl border border-slate-200 text-sm font-bold"
+              value={freeTrialDays}
+              onChange={(e) => setFreeTrialDays(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block text-xs font-bold text-slate-700">
+            الاشتراك الشهري (ر.ي)
+            <input
+              type="number"
+              min="0"
+              className="w-full mt-1 p-2.5 rounded-xl border border-slate-200 text-sm font-bold"
+              value={monthlySubFee}
+              onChange={(e) => setMonthlySubFee(e.target.value)}
+            />
+          </label>
+          <label className="block text-xs font-bold text-slate-700">
+            الاشتراك السنوي (ر.ي)
+            <input
+              type="number"
+              min="0"
+              className="w-full mt-1 p-2.5 rounded-xl border border-slate-200 text-sm font-bold"
+              value={annualSubFee}
+              onChange={(e) => setAnnualSubFee(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <label className="block text-xs font-bold text-slate-700">
+          رسوم الإعلان المدفوع / 24 ساعة (ر.ي)
+          <input
+            type="number"
+            min="0"
+            className="w-full mt-1 p-2.5 rounded-xl border border-slate-200 text-sm font-bold"
+            value={adFee24h}
+            onChange={(e) => setAdFee24h(e.target.value)}
+          />
+        </label>
+
+        <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+          <div>
+            <b className="text-xs text-[#0c3829] block">تفعيل الرسوم والاشتراكات</b>
+            <span className="text-[10px] text-slate-600">عند التعطيل، تبقى جميع خدمات المنصة مجانية بالكامل</span>
+          </div>
+          <input
+            type="checkbox"
+            className="w-5 h-5 accent-[#0c3829]"
+            checked={feesEnabled}
+            onChange={(e) => setFeesEnabled(e.target.checked)}
+          />
+        </div>
+
+        <button
+          type="submit"
+          disabled={saving}
+          className="w-full py-3 rounded-xl bg-[#0c3829] hover:bg-[#08291e] text-white text-xs font-extrabold shadow-md flex items-center justify-center gap-2 transition-all cursor-pointer"
+        >
+          {saving ? <span className="spinner" /> : <Check className="w-4 h-4" />}
+          <span>حفظ ونشر التغييرات للجميع في Firebase</span>
+        </button>
+      </form>
+    </div>
+  );
 }

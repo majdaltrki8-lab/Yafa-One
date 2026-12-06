@@ -30,7 +30,7 @@ export interface SecurityAuditEvent {
   path: string
   method: string
   ip: string
-  actor: string
+  actor?: string
   status: number
   detail: string
 }

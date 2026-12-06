@@ -14,6 +14,11 @@ export type BrandAssets = {
   appIconUrl: string
   welcomeBannerUrl: string
   scenicLandscapeUrl: string
+  logoUrl?: string
+  slogan?: string
+  heroTitle?: string
+  heroSubtitle?: string
+  heroImage?: string
 }
 
 export type HomeSectionId =
@@ -26,9 +31,9 @@ export type HomeSectionId =
   | 'shareAndEarn'
 
 export type HomeSection = {
-  id: HomeSectionId
-  title: string
-  subtitle: string
+  id: HomeSectionId | string
+  title?: string
+  subtitle?: string
   visible: boolean
   order: number
 }
@@ -38,6 +43,8 @@ export type AnnouncementBanner = {
   text: string
   link: string
   tone: 'gold' | 'green' | 'amber'
+  bgColor?: string
+  textColor?: string
 }
 
 export type AppAppearance = {
